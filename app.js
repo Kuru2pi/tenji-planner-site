@@ -373,6 +373,7 @@ function orbit(dx, dy) {
 }
 function pan(dx, dy) {
   leaveScene();
+  if (!viewport.clientHeight) return;   // hidden page: nothing to slide (and no dividing by zero)
   const wpp = (nav.ortho ? (ortho.top - ortho.bottom) : 2 * nav.dist * Math.tan(persp.fov * DEG / 2)) / viewport.clientHeight;
   nav.target.addScaledVector(camRight(), -dx * wpp).addScaledVector(camUp(), dy * wpp); updateCamera();
 }
@@ -1714,7 +1715,8 @@ function setTool(t) {
   if (draw) cancelDraw();
   if (poly) { poly = null; updatePolyPreview(); }
   tool = t; renderToolbar(); attachGizmo(); setHints();
-  renderer.domElement.style.cursor = { measure: 'crosshair', cursor: 'crosshair', draw: 'crosshair', erase: 'not-allowed', orbit: 'grab', pan: 'move', zoom: 'zoom-in' }[t] || 'default';
+  $('navPan').classList.toggle('on', t === 'pan'); $('navPan').title = t === 'pan' ? '平行移動モード中（クリックで選択に戻る／Esc）' : 'クリックで平行移動モード（ドラッグでも平行移動）';
+  renderer.domElement.style.cursor = { measure: 'crosshair', cursor: 'crosshair', draw: 'crosshair', erase: 'not-allowed', orbit: 'grab', pan: 'grab', zoom: 'zoom-in' }[t] || 'default';
   if (t === 'measure') { rightTab = 'measure'; scheduleUI(); }
   setVCB(VCB_LABEL[t] || '距離', '');
   $('snapMark').classList.add('hidden');
@@ -2344,7 +2346,7 @@ canvas.addEventListener('pointerdown', e => {
   }
   if (e.button !== 0) return;
   if (tc.object && (tc.dragging || tc.axis)) return;      // gizmo handles it
-  if (tool === 'orbit' || tool === 'pan' || tool === 'zoom') { drag = { kind: tool, x: e.clientX, y: e.clientY }; canvas.setPointerCapture(e.pointerId); return; }
+  if (tool === 'orbit' || tool === 'pan' || tool === 'zoom') { drag = { kind: tool, x: e.clientX, y: e.clientY, viewDrag: true }; canvas.setPointerCapture(e.pointerId); if (tool === 'pan') canvas.style.cursor = 'grabbing'; return; }
   if (tool === 'draw') { drawClick(e); return; }
   if (tool === 'line' || tool === 'route') { polyClick(e); return; }
   if (tool === 'erase') { drag = { kind: 'erase', x: e.clientX, y: e.clientY }; return; }
@@ -2412,7 +2414,7 @@ canvas.addEventListener('pointermove', e => {
 });
 canvas.addEventListener('pointerup', e => {
   const d = drag; drag = null; if (!d) return;
-  if (d.viewDrag) { canvas.style.cursor = 'default'; return; }
+  if (d.viewDrag) { canvas.style.cursor = { orbit: 'grab', pan: 'grab', zoom: 'zoom-in' }[tool] || 'default'; return; }
   if (d.kind === 'tweak') {
     endEdit('移動'); $('modalText').classList.add('hidden'); setTool(tool); return;
   }
@@ -2601,7 +2603,7 @@ window.addEventListener('keydown', e => {
   if (draw && tool === 'draw' && !mod && drawKey(e)) { e.preventDefault(); return; }
   if (poly && !mod && polyKey(e)) { e.preventDefault(); return; }
   if (e.code === 'Escape' && sim.follow) { exitFollow(); return; }
-  if (e.code === 'Escape') { closeMenus(); if (drag?.kind === 'ruler') { drag = null; hideTempRuler(); } return; }
+  if (e.code === 'Escape') { closeMenus(); if (drag?.kind === 'ruler') { drag = null; hideTempRuler(); } if (tool === 'pan' || tool === 'orbit' || tool === 'zoom') setTool('select'); return; }
   if (mod && e.code === 'KeyZ') { e.preventDefault(); return e.shiftKey ? redo() : undo(); }
   if (mod && e.code === 'KeyY') { e.preventDefault(); return redo(); }
   if (mod && e.code === 'KeyS') { e.preventDefault(); return saveBackup(); }
@@ -3245,7 +3247,7 @@ function setHints() {
     : [k('上下に動かす', '高さ'), k('クリック', '確定'), k('数値 Enter', '高さ（mm）'), k('Esc', 'やめる')];
   else if (tool === 'erase') h = [k('クリック', 'オブジェクト・メジャーを削除')];
   else if (tool === 'line' || tool === 'route') h = [k('クリック', '点を打つ'), k('ダブルクリック / Enter', '終わる'), k('Shift', '縦横にまっすぐ'), k('Backspace', '1点戻す'), k('Esc', 'やめる')];
-  else if (tool === 'orbit' || tool === 'pan' || tool === 'zoom') h = [k('ドラッグ', { orbit: '回転', pan: '平行移動', zoom: 'ズーム' }[tool]), k('Space', '選択に戻る')];
+  else if (tool === 'orbit' || tool === 'pan' || tool === 'zoom') h = [k('ドラッグ', { orbit: '回転', pan: '平行移動', zoom: 'ズーム' }[tool]), k('ホイール', 'ズーム'), k(tool === 'pan' ? '手のボタン / Esc' : 'Esc', '選択に戻る')];
   else if (tool === 'measure') h = [k('ドラッグ', '2点間を測る'), k('Ctrl', '吸着の切り替え'), k('Shift', '軸にそろえる'), k('端をドラッグ', '編集'), k('X / Delete', '削除')];
   else if (tool === 'rotate') h = [k('物をクリック', '選ぶ'), k('輪をドラッグ', '回す'), k('Ctrl', '5°刻みの切り替え')];
   else h = [k('物をドラッグ', '移動'), k('何もない所をドラッグ', planMode ? '平行移動' : '視点を回す'), k('Shift+ドラッグ', '範囲選択'), k('ホイール', 'ズーム'), k('Delete', '削除')];
@@ -3314,14 +3316,16 @@ function drawGizmo() {
     }
     gd = null;
   });
-  const dragBtn = (el, fn) => {
+  // drag on the button to move the view; a plain click runs onClick
+  const dragBtn = (el, fn, onClick) => {
     let d = null;
-    el.addEventListener('pointerdown', e => { d = { x: e.clientX, y: e.clientY }; el.setPointerCapture(e.pointerId); });
-    el.addEventListener('pointermove', e => { if (!d) return; fn(e.clientX - d.x, e.clientY - d.y); d = { x: e.clientX, y: e.clientY }; });
-    el.addEventListener('pointerup', () => { d = null; });
+    el.addEventListener('pointerdown', e => { d = { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY }; el.setPointerCapture(e.pointerId); });
+    el.addEventListener('pointermove', e => { if (!d) return; fn(e.clientX - d.x, e.clientY - d.y); d.x = e.clientX; d.y = e.clientY; });
+    el.addEventListener('pointerup', e => { if (d && onClick && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 4) onClick(); d = null; });
   };
   dragBtn($('navZoom'), (dx, dy) => zoom(Math.pow(1.01, dy)));
-  dragBtn($('navPan'), (dx, dy) => pan(dx, dy));
+  // the hand: click to switch to pan mode (dragging anywhere slides the view), click again to go back to selecting
+  dragBtn($('navPan'), (dx, dy) => pan(dx, dy), () => setTool(tool === 'pan' ? 'select' : 'pan'));
   $('navEye').onclick = eyeView;
   $('navOrtho').onclick = frameAll;
 }

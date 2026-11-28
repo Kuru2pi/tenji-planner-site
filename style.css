@@ -69,6 +69,7 @@ body.plan #navGizmo canvas { display: none; }
 .navbtn { width: 34px; height: 34px; border-radius: 9px; border: 0; background: transparent; display: grid; place-items: center; color: var(--muted); cursor: grab; }
 .navbtn svg.i { width: 18px; height: 18px; }
 .navbtn:hover { background: var(--field); color: var(--text); }
+.navbtn.on { background: var(--accent); color: var(--accent-ink); }
 .navbtn:active { cursor: grabbing; background: var(--accent-soft); color: var(--accent-strong); }
 #hints { position: absolute; left: 14px; bottom: 18px; display: flex; flex-wrap: wrap; gap: 4px 12px; max-width: calc(50% - 200px); color: var(--muted); font-size: 11px; z-index: 2; pointer-events: none; }
 #hints .k { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
