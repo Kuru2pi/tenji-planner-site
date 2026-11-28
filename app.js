@@ -59,7 +59,7 @@ if (LOCAL) document.body.classList.add('local');
 // =====================================================================
 // Shared document + sync (Server-Sent Events in, POST out)
 // =====================================================================
-const store = { objects: {}, space: {}, rulers: {}, scenes: {} };
+const store = { objects: {}, space: {}, rulers: {}, scenes: {}, roster: {} };
 const me = { id: readJSON(sessionStorage, 'planner-client') || rid() };
 writeJSON(sessionStorage, 'planner-client', me.id);
 let peers = [];
@@ -493,6 +493,7 @@ function spaceDeleted(key) {
 }
 function syncSpace(key) {
   const h = spaceHolders.get(key); if (!h) return;
+  floorGrid = null;   // free-floor search has to look again
   const o = spaceOverride(key) || {}, b = h.userData.base;
   h.position.fromArray(o.loc || b.loc); h.rotation.set(...(o.rot || b.rot)); h.scale.fromArray(o.scale || b.scale);
   h.visible = !spaceDeleted(key) && !o.hidden;
@@ -511,6 +512,7 @@ function syncEntity(c, id) {
   if (c === 'objects') syncObject(id);
   else if (c === 'space') syncSpace(id);
   else if (c === 'rulers') syncRuler(id);
+  else if (c === 'roster') { for (const [oid, v] of Object.entries(store.objects)) if (v.type === 'zone' && v.rid === id) syncObject(oid); renderRoster(); }
   else if (c === 'scenes' && !store.scenes[id] && activeScene === id) activeScene = null;
   scheduleUI(); requestRender();
 }
@@ -520,9 +522,9 @@ function syncAll() {
   for (const key of spaceHolders.keys()) syncSpace(key);
   for (const id of [...rulerObjs.keys()]) if (!store.rulers[id]) syncRuler(id);
   for (const id of Object.keys(store.rulers)) syncRuler(id);
-  scheduleUI(); requestRender();
+  renderRoster(); scheduleUI(); requestRender();
 }
-const shapeKey = v => [v.type, v.kit, v.asset?.id, v.unit, v.yup, v.type === 'line' || v.type === 'route' ? JSON.stringify([v.points, v.width]) : ''].join('|');
+const shapeKey = v => [v.type, v.kit, v.type === 'zone' ? JSON.stringify(store.roster[v.rid] || null) : '', v.asset?.id, v.unit, v.yup, v.type === 'line' || v.type === 'route' ? JSON.stringify([v.points, v.width]) : ''].join('|');
 function disposeHolder(h) {
   h.traverse(o => { if (o.isCSS2DObject) o.element.remove(); if (o.isMesh && o.userData.own) { o.geometry.dispose?.(); } });
   h.removeFromParent();
@@ -566,6 +568,8 @@ function buildShape(h, v) {
     buildPolyShape(h, v);
   } else if (v.type === 'kit') {
     buildKit(h, v.kit);
+  } else if (v.type === 'zone') {
+    buildZone(h, v);
   } else if (v.type === 'model') {
     const ph = new THREE.Mesh(boxGeo, new THREE.MeshBasicMaterial({ color: 0x888888, wireframe: true })); h.add(ph);
     loadAsset(v.asset).then(tpl => {
@@ -592,7 +596,12 @@ function updateLabel(h) {
   const d = dims(h);
   lbl.visible = prefs.labels && h.visible;
   lbl.position.set(0, 0, h.userData.baseBox.max.z);
-  if (v.type === 'line') lbl.element.textContent = `${v.name}  ${fmt(polyLength(v.points))} mm`;
+  if (v.type === 'zone') {
+    // just the name, tinted by seminar, so a whole seminar stays readable from above; sizes are in the card and roster
+    const r = store.roster[v.rid]; lbl.element.textContent = r ? r.name : v.name; lbl.position.set(0, 0, 0.05);
+    lbl.element.classList.add('zone'); lbl.element.style.setProperty('--zc', zemiColor(r?.zemi));
+  }
+  else if (v.type === 'line') lbl.element.textContent = `${v.name}  ${fmt(polyLength(v.points))} mm`;
   else if (v.type === 'route') { const L = polyLength(v.points); lbl.element.textContent = `${v.name}  ${(L).toFixed(1)} m・約${Math.max(1, Math.round(L / (v.speed || 1)))}秒`; }
   else lbl.element.textContent = v.type === 'image' ? `${v.name}  ${fmt(d.x)}×${fmt(d.z)}` : `${v.name}  ${fmt(d.x)}×${fmt(d.y)}×${fmt(d.z)}`;
   lbl.element.classList.toggle('sel', selected.has('objects:' + h.userData.id));
@@ -601,6 +610,7 @@ function updateLabel(h) {
 // ---------- resting on floors and tops, hanging on walls ----------
 // mount: 'floor' = stands on the floor or on top of whatever is under it, 'wall' = hangs on a wall, 'float' = stays where it is put
 const isPoly = v => v?.type === 'line' || v?.type === 'route';
+const isThin = v => isPoly(v) || v?.type === 'image' || v?.type === 'zone';   // never stand things on these
 function mountOf(v) {
   if (!v) return 'float';
   if (v.mount) return v.mount;
@@ -615,7 +625,7 @@ function supportZ(x, y, fromZ, skip, spaceOnly = false) {
   for (const hit of downRay.intersectObjects(spaceOnly ? [spaceRoot] : [userRoot, spaceRoot], true)) {
     if (!hit.object.isMesh) continue;
     const h = holderFromObject(hit.object); if (!h || !visibleChain(h)) continue;   // the holder, not the mesh: floors are hidden in the plan view but still count
-    if (h.userData.c === 'objects') { const t = store.objects[h.userData.id]?.type; if (isPoly({ type: t }) || t === 'image') continue; }
+    if (h.userData.c === 'objects' && isThin(store.objects[h.userData.id])) continue;
     if (skip?.(h) || Math.abs(hitNormal(hit).z) < 0.5) continue;   // any level face: some floor faces are wound downward
     return hit.point.z;
   }
@@ -641,7 +651,7 @@ function ridersOf(keys) {
   const queue = keys.map(holderOf).filter(h => h?.userData.c === 'objects');
   while (queue.length) {
     const sup = queue.shift(), sv = store.objects[sup.userData.id];
-    if (!sv || isPoly(sv) || sv.type === 'image') continue;
+    if (!sv || isThin(sv)) continue;
     const sb = worldBox(sup);
     for (const [id, h] of userHolders) {
       const k = 'objects:' + id;
@@ -690,7 +700,7 @@ function nearestWall(h, maxDist = 3) {
     for (const hit of wallRay.intersectObjects([userRoot, spaceRoot], true)) {
       if (!hit.object.isMesh) continue;
       const o = holderFromObject(hit.object); if (!o || o === h || !visibleChain(o)) continue;
-      if (o.userData.c === 'objects') { const t = store.objects[o.userData.id]?.type; if (isPoly({ type: t }) || t === 'image') continue; }
+      if (o.userData.c === 'objects' && isThin(store.objects[o.userData.id])) continue;
       const n = hitNormal(hit); if (Math.abs(n.z) > 0.3) continue;
       if (n.dot(dir) > 0) n.negate();
       const score = hit.distance * (i === 0 && back.lengthSq() > 1e-6 ? 0.7 : 1);
@@ -778,6 +788,210 @@ function amendLast(k) {
   const o = entityOpFromHolder(k); if (!o) return;
   setLocal(o); send([o]);
   const u = undoStack[undoStack.length - 1]; if (u) u.after = u.after.map(a => a.c === o.c && a.id === o.id ? clone(o) : a);
+}
+
+// =====================================================================
+// Exhibitor roster: each student's exhibit area from the venue plan, placed as a see-through zone
+// (dashed blue in the plan = space for visitors and the work, solid black = where things stand)
+// =====================================================================
+const DEFAULT_ROSTER = [{"name":"小黒 菫","zemi":"高見ゼミ","order":0,"w":2000,"d":2000,"missing":true},{"name":"石島 美和","zemi":"高見ゼミ","order":1,"w":3000,"d":2000,"place":"情報デザイン棟1階","item":[3000,600,900,0,700]},{"name":"井上 暖乃","zemi":"高見ゼミ","order":2,"w":3000,"d":2500,"place":"情報デザイン棟1階"},{"name":"岩本 真央","zemi":"高見ゼミ","order":3,"w":3700,"d":2500,"place":"メディアホール"},{"name":"兼子 実桜","zemi":"高見ゼミ","order":4,"w":1400,"d":1000,"place":"情報デザイン棟1階","item":[700,500,900,0,0]},{"name":"小出 和花","zemi":"高見ゼミ","order":5,"w":4100,"d":2000,"place":"情報デザイン棟1階","item":[4100,1200,900,0,0]},{"name":"髙橋 愛加","zemi":"高見ゼミ","order":6,"w":1300,"d":3000,"place":"情報デザイン棟1階","item":[600,2400,900,0,0]},{"name":"出竹 珠子","zemi":"高見ゼミ","order":7,"w":2600,"d":1200,"place":"メディアホール","item":[2600,1100,900,0,0]},{"name":"眞鍋 咲紀","zemi":"高見ゼミ","order":8,"w":2950,"d":1050,"place":"情報デザイン棟1階"},{"name":"石井 旺太","zemi":"清水ゼミ","order":9,"w":3000,"d":1700,"place":"情報デザイン棟1階","item":[2400,600,900,0,-350]},{"name":"上原 未紗","zemi":"清水ゼミ","order":10,"w":2700,"d":2300,"place":"情報デザイン棟1階","item":[2000,1400,900,0,0]},{"name":"加藤 遥々香","zemi":"清水ゼミ","order":11,"w":1600,"d":2300,"place":"情報デザイン棟1階","item":[300,400,900,0,0]},{"name":"上村 奈々海","zemi":"清水ゼミ","order":12,"w":4000,"d":3200,"place":"情報デザイン棟1階","item":[3200,2400,900,0,0]},{"name":"松永 ひかる","zemi":"清水ゼミ","order":13,"w":2000,"d":2000,"missing":true},{"name":"松村 遥花","zemi":"清水ゼミ","order":14,"w":4000,"d":4000,"place":"情報デザイン棟1階","item":[3500,3500,900,0,0]},{"name":"山下 愛","zemi":"清水ゼミ","order":15,"w":1000,"d":1650,"place":"情報デザイン棟1階","item":[350,1300,900,0,0]},{"name":"チョウ テイ","zemi":"清水ゼミ","order":16,"w":2000,"d":2000,"missing":true},{"name":"横江 唯","zemi":"清水ゼミ","order":17,"w":3500,"d":2500,"place":"メディアホール","item":[3000,2500,900,0,0]},{"name":"酒井 希天","zemi":"清水ゼミ","order":18,"w":2000,"d":2000,"missing":true},{"name":"福島 愛彩","zemi":"植村ゼミ","order":19,"w":3000,"d":3000,"place":"情報デザイン棟1階","item":[2400,2400,900,0,0]},{"name":"安齋 歩実","zemi":"矢野ゼミ","order":20,"w":1600,"d":1600,"place":"情報デザイン棟1階","item":[600,1200,900,0,0]},{"name":"小笠原 楓","zemi":"矢野ゼミ","order":21,"w":3300,"d":3300,"place":"情報デザイン棟1階","item":[3300,3150,900,0,0]},{"name":"岡田 大輝","zemi":"矢野ゼミ","order":22,"w":2000,"d":2000,"missing":true},{"name":"末木 明里","zemi":"矢野ゼミ","order":23,"w":3300,"d":2800,"place":"情報デザイン棟1階","item":[2900,1700,900,0,0]},{"name":"増田 理々","zemi":"矢野ゼミ","order":24,"w":2000,"d":800,"place":"情報デザイン棟1階","item":[1800,600,900,0,0]},{"name":"上田 彩乃","zemi":"矢野ゼミ","order":25,"w":2000,"d":2000,"missing":true},{"name":"中野 桃寧","zemi":"矢野ゼミ","order":26,"w":2000,"d":2000,"missing":true},{"name":"服部 真宙","zemi":"三沢ゼミ","order":27,"w":7000,"d":4000,"place":"メディアホール"},{"name":"安部 優魅","zemi":"三沢ゼミ","order":28,"w":5000,"d":2000,"place":"情報デザイン棟1階","item":[4800,700,900,0,-550]},{"name":"池田 准登","zemi":"三沢ゼミ","order":29,"w":5700,"d":4000,"place":"情報デザイン棟1階","item":[5200,2500,900,0,0]},{"name":"WON Huiyun","zemi":"三沢ゼミ","order":30,"w":6900,"d":4700,"place":"情報デザイン棟1階"},{"name":"落合 遼太郎","zemi":"三沢ゼミ","order":31,"w":1200,"d":2000,"place":"情報デザイン棟1階","item":[1000,1500,900,0,-200]},{"name":"高 翠蓮","zemi":"三沢ゼミ","order":32,"w":1000,"d":2700,"place":"情報デザイン棟1階","item":[500,1800,900,0,0]},{"name":"齊藤 凜","zemi":"三沢ゼミ","order":33,"w":1800,"d":1200,"place":"情報デザイン棟1階","item":[1800,600,900,0,0]},{"name":"清水 啓生","zemi":"三沢ゼミ","order":34,"w":3100,"d":3200,"place":"情報デザイン棟1階"},{"name":"鈴木 瑠奈","zemi":"三沢ゼミ","order":35,"w":2800,"d":1500,"place":"情報デザイン棟1階","item":[2800,600,900,0,-400]},{"name":"堀内 瑚夏","zemi":"三沢ゼミ","order":36,"w":2150,"d":2150,"place":"情報デザイン棟1階","item":[1950,1950,900,0,0]},{"name":"前原 健太郎","zemi":"三沢ゼミ","order":37,"w":4600,"d":5000,"place":"情報デザイン棟1階"},{"name":"丸山 竜司","zemi":"三沢ゼミ","order":38,"w":7000,"d":7000,"place":"メディアホール","item":[5000,5000,900,0,0]},{"name":"三神 遥花","zemi":"三沢ゼミ","order":39,"w":5500,"d":4800,"place":"情報デザイン棟1階","item":[5300,4000,900,0,0]},{"name":"山崎 悠介","zemi":"三沢ゼミ","order":40,"w":2600,"d":1000,"place":"情報デザイン棟1階","item":[2600,600,900,0,0]},{"name":"金井田 誠悟","zemi":"三沢ゼミ","order":41,"w":3050,"d":6050,"place":"情報デザイン棟1階"},{"name":"金原 碧","zemi":"楠ゼミ","order":42,"w":3850,"d":3100,"place":"情報デザイン棟1階","item":[3350,2600,900,0,0]}];
+const ZEMI_COLORS = { '高見ゼミ': '#e5484d', '清水ゼミ': '#3e7bfa', '植村ゼミ': '#2fa36b', '矢野ゼミ': '#e59400', '三沢ゼミ': '#8e4ec6', '楠ゼミ': '#0f9f8f' };
+const zemiColor = z => ZEMI_COLORS[z] || '#6f6e77';
+const ZONE_H = 2.4;   // height of the visitor space shown
+function zoneEdges(w, d, z0, z1, mat) {
+  const pts = [], c = [[-w / 2, -d / 2], [w / 2, -d / 2], [w / 2, d / 2], [-w / 2, d / 2]];
+  for (const z of [z0, z1]) for (let i = 0; i < 4; i++) pts.push(new V3(...c[i], z), new V3(...c[(i + 1) % 4], z));
+  for (const p of c) pts.push(new V3(...p, z0), new V3(...p, z1));
+  const l = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), mat); l.computeLineDistances(); l.raycast = () => {};
+  return l;
+}
+function buildZone(h, v) {
+  const r = store.roster[v.rid] || { w: 2000, d: 2000 }, col = new THREE.Color(zemiColor(r.zemi));
+  const w = Math.max(0.1, r.w / 1000), d = Math.max(0.1, r.d / 1000);
+  // floor tint you can click and drag, a faint volume, and a dashed outline like the plan
+  const plate = new THREE.Mesh(new THREE.PlaneGeometry(w, d).translate(0, 0, 0.006),
+    new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.32, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+  const vol = new THREE.Mesh(new THREE.BoxGeometry(w, d, ZONE_H).translate(0, 0, ZONE_H / 2),
+    new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.07, depthWrite: false }));
+  vol.raycast = () => {};
+  plate.userData.own = vol.userData.own = true;
+  h.add(plate, vol, zoneEdges(w, d, 0.008, ZONE_H, new THREE.LineDashedMaterial({ color: col, dashSize: 0.12, gapSize: 0.08, transparent: true, opacity: 0.9 })));
+  if (r.item) {
+    const [iw, id, ih, dx, dy] = r.item.map(x => x / 1000);
+    const box = new THREE.Mesh(new THREE.BoxGeometry(Math.max(0.02, iw), Math.max(0.02, id), Math.max(0.02, ih)).translate(dx, dy, ih / 2),
+      new THREE.MeshStandardMaterial({ color: col.clone().multiplyScalar(0.75), transparent: true, opacity: 0.55, depthWrite: false, roughness: 0.8 }));
+    box.userData.own = true;
+    const e = new THREE.LineSegments(new THREE.EdgesGeometry(box.geometry), new THREE.LineBasicMaterial({ color: 0x1a1a1a, transparent: true, opacity: 0.8 })); e.raycast = () => {};
+    h.add(box, e);
+  }
+  h.userData.baseBox = new THREE.Box3(new V3(-w / 2, -d / 2, 0), new V3(w / 2, d / 2, ZONE_H));
+}
+
+// ---------- finding free floor ----------
+// a grid over the floor: a cell is usable when looking straight down from 2.2 m the first thing hit is the floor itself
+const GRID = 0.25;
+let floorGrid = null;
+function getFloorGrid() {
+  if (floorGrid) return floorGrid;
+  const fl = [...spaceHolders.values()].find(h => h.userData.role === 'floor' && h.visible); if (!fl) return null;
+  const b = worldBox(fl), nx = Math.ceil((b.max.x - b.min.x) / GRID), ny = Math.ceil((b.max.y - b.min.y) / GRID);
+  const z = new Float32Array(nx * ny).fill(NaN), rc = new THREE.Raycaster(), o = new V3(), down = new V3(0, 0, -1), up = new V3(0, 0, 1);
+  rc.firstHitOnly = true;
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    rc.set(o.set(b.min.x + (i + 0.5) * GRID, b.min.y + (j + 0.5) * GRID, 2.2), down);
+    const hit = rc.intersectObject(spaceRoot, true).find(x => x.object.isMesh && visibleChain(holderFromObject(x.object)));
+    if (!hit || holderFromObject(hit.object).userData.role !== 'floor') continue;
+    // and looking up from the floor nothing is in the way (walls without a bottom face let the downward look through)
+    rc.set(o.setZ(hit.point.z + 0.05), up); rc.far = 2.1;
+    const over = rc.intersectObject(spaceRoot, true).some(x => x.object.isMesh && visibleChain(holderFromObject(x.object)));
+    rc.far = Infinity;
+    if (!over) z[j * nx + i] = hit.point.z;
+  }
+  return floorGrid = { x0: b.min.x, y0: b.min.y, nx, ny, z };
+}
+// blocked cells (no floor, or something already standing there) as a summed-area table, so any rectangle tests in O(1)
+function blockedTable(g, skip) {
+  const blocked = new Uint8Array(g.nx * g.ny);
+  for (let k = 0; k < blocked.length; k++) blocked[k] = isNaN(g.z[k]) ? 1 : 0;
+  const mark = (b, pad) => {
+    const i0 = Math.max(0, Math.floor((b.min.x - pad - g.x0) / GRID)), i1 = Math.min(g.nx - 1, Math.floor((b.max.x + pad - g.x0) / GRID));
+    const j0 = Math.max(0, Math.floor((b.min.y - pad - g.y0) / GRID)), j1 = Math.min(g.ny - 1, Math.floor((b.max.y + pad - g.y0) / GRID));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) blocked[j * g.nx + i] = 1;
+  };
+  for (const [id, h] of userHolders) { const v = store.objects[id]; if (!h.visible || skip?.has(id) || isPoly(v) || v?.type === 'image') continue; mark(worldBox(h), 0); }
+  const sat = new Uint32Array((g.nx + 1) * (g.ny + 1)), W = g.nx + 1;
+  for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) sat[(j + 1) * W + i + 1] = blocked[j * g.nx + i] + sat[j * W + i + 1] + sat[(j + 1) * W + i] - sat[j * W + i];
+  return { sat, W, mark: (b, pad) => { mark(b, pad); for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) sat[(j + 1) * W + i + 1] = blocked[j * g.nx + i] + sat[j * W + i + 1] + sat[(j + 1) * W + i] - sat[j * W + i]; } };
+}
+// nearest spot to `near` where a w×d footprint (plus an aisle margin) fits; tries both orientations
+function findSpot(g, T, w, d, near, margin = 0.3) {
+  const cells = [];
+  for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) if (!isNaN(g.z[j * g.nx + i])) {
+    const x = g.x0 + (i + 0.5) * GRID, y = g.y0 + (j + 0.5) * GRID; cells.push([(x - near.x) ** 2 + (y - near.y) ** 2, x, y, i, j]);
+  }
+  cells.sort((a, b) => a[0] - b[0]);
+  const free = (x, y, hw, hd) => {
+    const i0 = Math.floor((x - hw - g.x0) / GRID), i1 = Math.floor((x + hw - g.x0) / GRID), j0 = Math.floor((y - hd - g.y0) / GRID), j1 = Math.floor((y + hd - g.y0) / GRID);
+    if (i0 < 0 || j0 < 0 || i1 >= g.nx || j1 >= g.ny) return false;
+    const s = T.sat, W = T.W;
+    return s[(j1 + 1) * W + i1 + 1] - s[j0 * W + i1 + 1] - s[(j1 + 1) * W + i0] + s[j0 * W + i0] === 0;
+  };
+  for (const [, x, y, i, j] of cells) {
+    for (const rot of [0, 1]) {
+      const hw = (rot ? d : w) / 2 + margin, hd = (rot ? w : d) / 2 + margin;
+      if (free(x, y, hw, hd)) return { x, y, z: g.z[j * g.nx + i], rot: rot ? Math.PI / 2 : 0 };
+    }
+  }
+  return null;
+}
+function viewFloorPoint() {
+  raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+  const p = raycaster.ray.intersectPlane(new THREE.Plane(new V3(0, 0, 1), -0.05), new V3());
+  return p && BUILDING.containsPoint(p.setZ(1)) ? p : nav.target.clone();
+}
+const zoneOf = rid => Object.entries(store.objects).find(([, v]) => v.type === 'zone' && v.rid === rid)?.[0];
+// put one person's zone on the nearest free floor around the middle of the view
+function placeZone(rid) {
+  const r = store.roster[rid]; if (!r) return;
+  const have = zoneOf(rid); if (have) { setSelection(['objects:' + have], 'objects:' + have); frameSelected(); return; }
+  const g = getFloorGrid(); if (!g) return toast('展示空間を読み込み中です');
+  const spot = findSpot(g, blockedTable(g), r.w / 1000, r.d / 1000, viewFloorPoint());
+  if (!spot) return toast('空いている床が見つかりません。ほかの配置を動かしてから試してください', 3500);
+  const id = rid + '-z';
+  commit([{ c: 'objects', id, v: newEntity({ type: 'zone', rid, name: r.name, loc: [spot.x, spot.y, spot.z], rot: [0, 0, spot.rot], color: null, mount: 'floor' }) }], r.name + 'の展示範囲を置く');
+  setSelection(['objects:' + id], 'objects:' + id);
+}
+// lay everyone out by seminar: each seminar grows as one cluster, the next starts where the last ended
+async function autoArrange() {
+  const ids = Object.keys(store.roster).sort((a, b) => (store.roster[a].order ?? 0) - (store.roster[b].order ?? 0)); if (!ids.length) return;
+  if (!await askConfirm(`名簿の${ids.length}人分の展示範囲を、ゼミごとにまとめて空いている床へ並べます。すでに置いた範囲も並べ直します。（元に戻す で戻せます）`, 'おまかせで並べる')) return;
+  const g = getFloorGrid(); if (!g) return toast('展示空間を読み込み中です');
+  toast('並べています…', 20000);
+  await new Promise(r => setTimeout(r, 30));
+  const zoneIds = new Set(Object.entries(store.objects).filter(([, v]) => v.type === 'zone').map(([id]) => id));
+  const T = blockedTable(g, zoneIds), ops = [], skipped = [];
+  const bySem = new Map(); for (const rid of ids) { const z = store.roster[rid].zemi; if (!bySem.has(z)) bySem.set(z, []); bySem.get(z).push(rid); }
+  let near = viewFloorPoint();
+  for (const [, members] of bySem) {
+    members.sort((a, b) => store.roster[b].w * store.roster[b].d - store.roster[a].w * store.roster[a].d);   // big ones first pack better
+    const placed = [];
+    for (const rid of members) {
+      const r = store.roster[rid], spot = findSpot(g, T, r.w / 1000, r.d / 1000, placed.length ? placed.reduce((a, p) => a.add(p), new V3()).divideScalar(placed.length) : near, 0.25);
+      if (!spot) { skipped.push(r.name); continue; }
+      const hw = (spot.rot ? r.d : r.w) / 2000, hd = (spot.rot ? r.w : r.d) / 2000;
+      T.mark(new THREE.Box3(new V3(spot.x - hw, spot.y - hd, 0), new V3(spot.x + hw, spot.y + hd, 1)), 0.25);
+      placed.push(new V3(spot.x, spot.y, 0));
+      const id = zoneOf(rid) || rid + '-z', old = store.objects[id];
+      ops.push({ c: 'objects', id, v: { ...(old || newEntity({ type: 'zone', rid, name: r.name, color: null, mount: 'floor' })), loc: [spot.x, spot.y, spot.z], rot: [0, 0, spot.rot] } });
+    }
+    if (placed.length) near = placed[placed.length - 1];
+  }
+  if (ops.length) commit(ops, 'おまかせ配置');
+  toast(skipped.length ? `置ききれなかった人：${skipped.join('、')}` : `${ops.length}人分を並べました`, skipped.length ? 6000 : 2500);
+  frameAll();
+}
+async function clearZones() {
+  const ops = Object.entries(store.objects).filter(([, v]) => v.type === 'zone').map(([id]) => ({ c: 'objects', id, v: null }));
+  if (!ops.length) return;
+  if (!await askConfirm(`置いた展示範囲（${ops.length}人分）を3D空間からすべて外します。名簿と寸法は残ります。`, '外す')) return;
+  setSelection([], null); commit(ops, '展示範囲をすべて外す');
+}
+function loadDefaultRoster() {
+  commit(DEFAULT_ROSTER.map(e => ({ c: 'roster', id: rid(), v: { ...e } })), '名簿を読み込む');
+}
+
+// ---------- roster drawer ----------
+function renderRoster() {
+  const el = $('rosterBody'); if (!el || $('rosterCol').classList.contains('hidden')) return;
+  if (document.activeElement && el.contains(document.activeElement) && document.activeElement.matches('input')) return;   // keep the caret
+  const top = el.scrollTop; el.innerHTML = '';
+  const entries = Object.entries(store.roster).sort((a, b) => (a[1].order ?? 0) - (b[1].order ?? 0));
+  if (!entries.length) {
+    el.innerHTML = '<div class="ro-empty">名簿がまだありません。<br>最終審査会の展示場所PDFから測った43人分（ゼミ・展示範囲・ものの寸法）を読み込めます。</div>';
+    const b = document.createElement('button'); b.className = 'btn primary'; b.textContent = '名簿を読み込む'; b.onclick = loadDefaultRoster; el.appendChild(b);
+    return;
+  }
+  const bar = document.createElement('div'); bar.className = 'ro-bar';
+  bar.innerHTML = '<button class="btn primary">おまかせ配置</button><button class="btn">すべて外す</button>';
+  bar.children[0].onclick = autoArrange; bar.children[1].onclick = clearZones; el.appendChild(bar);
+  const legend = document.createElement('div'); legend.className = 'ro-legend';
+  legend.innerHTML = '<span><i class="lg-space"></i>空間（人が入る範囲・点線）</span><span><i class="lg-item"></i>もの（置く場所・実線）</span>'; el.appendChild(legend);
+  const groups = new Map(); for (const [id, r] of entries) { if (!groups.has(r.zemi)) groups.set(r.zemi, []); groups.get(r.zemi).push([id, r]); }
+  const num = (val, set, title) => {
+    const i = document.createElement('input'); i.className = 'ro-num'; i.value = val ?? ''; i.title = title; i.inputMode = 'numeric';
+    i.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') i.blur(); if (e.key === 'Escape') { i.value = val ?? ''; i.blur(); } };
+    i.onchange = () => { const n = evalExpr(i.value); if (n > 0) set(Math.round(n)); else i.value = val ?? ''; };
+    return i;
+  };
+  const save = (id, patch, label) => commit([{ c: 'roster', id, v: { ...store.roster[id], ...patch } }], label);
+  for (const [zemi, list] of groups) {
+    const sec = document.createElement('div'); sec.className = 'ro-sec';
+    const area = list.reduce((a, [, r]) => a + r.w * r.d / 1e6, 0), placed = list.filter(([id]) => zoneOf(id)).length;
+    sec.innerHTML = `<div class="ro-head"><i style="background:${zemiColor(zemi)}"></i><b></b><span class="ro-sum">${list.length}人・${area.toFixed(1)} m²・配置 ${placed}/${list.length}</span><button class="btn small">ゼミを置く</button></div>`;
+    sec.querySelector('b').textContent = zemi;
+    sec.querySelector('button').onclick = () => { for (const [id] of list) if (!zoneOf(id)) placeZone(id); };
+    for (const [id, r] of list) {
+      const row = document.createElement('div'); const zid = zoneOf(id);
+      row.className = 'ro-row' + (zid ? ' placed' : '') + (zid && selected.has('objects:' + zid) ? ' sel' : '');
+      const name = document.createElement('button'); name.className = 'ro-name';
+      name.title = zid ? 'クリックで3D空間のこの人の範囲を選ぶ' : 'クリックで3D空間に置く';
+      name.innerHTML = `<span class="ro-dot" style="border-color:${zemiColor(zemi)};${zid ? 'background:' + zemiColor(zemi) : ''}"></span><span class="ro-n"></span>${r.place === 'メディアホール' ? '<span class="ro-tag">MH</span>' : ''}${r.missing ? '<span class="ro-tag warn">PDFになし</span>' : ''}<span class="ro-act">${zid ? '選ぶ' : '＋置く'}</span>`;
+      name.querySelector('.ro-n').textContent = r.name;
+      name.onclick = () => placeZone(id);
+      const dims = document.createElement('div'); dims.className = 'ro-dims';
+      const sp = document.createElement('span'); sp.className = 'ro-l'; sp.textContent = '空間';
+      const it = document.createElement('span'); it.className = 'ro-l'; it.textContent = 'もの';
+      const x = () => Object.assign(document.createElement('span'), { className: 'ro-x', textContent: '×' });
+      const item = r.item || null;
+      const setItem = (k, n) => { const a = [...(item || [Math.min(r.w, 1200), Math.min(r.d, 600), 900, 0, 0])]; a[k] = n; save(id, { item: a }, 'ものの寸法を変更'); };
+      const grp = (...els) => { const g = document.createElement('span'); g.className = 'ro-grp'; g.append(...els); return g; };
+      dims.append(grp(sp, num(r.w, n => save(id, { w: n }, '空間の寸法を変更'), '空間の幅 mm'), x(), num(r.d, n => save(id, { d: n }, '空間の寸法を変更'), '空間の奥行 mm')),
+        grp(it, num(item?.[0], n => setItem(0, n), 'ものの幅 mm'), x(), num(item?.[1], n => setItem(1, n), 'ものの奥行 mm'), x(), num(item?.[2], n => setItem(2, n), 'ものの高さ（H）mm')));
+      row.append(name, dims); sec.appendChild(row);
+    }
+    el.appendChild(sec);
+  }
+  el.scrollTop = top;
 }
 
 // ---------- assets ----------
@@ -2437,11 +2651,13 @@ const moreMenu = () => [
   '-',
   { label: 'キー操作の一覧', action: helpDialog },
 ];
-$('listBtn').onclick = () => { $('leftCol').classList.toggle('hidden'); renderOutliner(); };
+$('listBtn').onclick = () => { $('leftCol').classList.toggle('hidden'); $('rosterCol').classList.add('hidden'); $('rosterBtn').classList.remove('on'); renderOutliner(); };
 $('moreBtn').onclick = () => { const r = $('moreBtn').getBoundingClientRect(); openMenu(moreMenu(), r.right - 240, r.bottom + 4); };
 $('leftClose').onclick = () => $('leftCol').classList.add('hidden');
 document.addEventListener('pointerdown', e => { const pop = $('settings'); if (!pop.classList.contains('hidden') && !pop.contains(e.target) && !e.target.closest('#menuLayer, #moreBtn')) pop.classList.add('hidden'); });
 $('addBtn').onclick = () => { const r = $('addBtn').getBoundingClientRect(); openMenu(addMenu(), r.left, r.bottom + 4); };
+$('rosterBtn').onclick = () => { $('rosterCol').classList.toggle('hidden'); $('leftCol').classList.add('hidden'); $('rosterBtn').classList.toggle('on', !$('rosterCol').classList.contains('hidden')); renderRoster(); };
+$('rosterClose').onclick = () => { $('rosterCol').classList.add('hidden'); $('rosterBtn').classList.remove('on'); };
 $('shareBtn').onclick = () => CLOUD ? shareLinkDialog() : startSharing();
 $('shareBtn').classList.toggle('hidden', !window.PLANNER_LOCAL || !DB);
 $('shareBtn').classList.toggle('on', CLOUD);
@@ -2579,7 +2795,7 @@ function renderUI() {
   if (document.activeElement && document.activeElement.closest('#rightBody, #outliner') && document.activeElement.matches('input')) {
     renderOutliner(true); renderStats(); return;    // don't rebuild under the user's caret
   }
-  renderOutliner(); renderRight(); renderStats(); renderLastOp(); updateViewInfo(); renderSceneTabs();
+  renderOutliner(); renderRight(); renderRoster(); renderStats(); renderLastOp(); updateViewInfo(); renderSceneTabs();
   $('undoBtn').disabled = !undoStack.length; $('redoBtn').disabled = !redoStack.length;
   $('snapBtn').classList.toggle('on', prefs.snap); $('labelsBtn').classList.toggle('on', prefs.labels);
   $('orientBtn').textContent = prefs.orient === 'local' ? 'ローカル' : 'グローバル';
@@ -2688,7 +2904,7 @@ function renderProps(el) {
   title.querySelector('button').onclick = () => setSelection([], null);
   el.appendChild(title);
 
-  if (v) {
+  if (v && v.type !== 'zone') {
     // how the piece sits: resting on the floor / a table top, hanging on a wall, or floating where it is
     const m = mountOf(v), seg = document.createElement('div'); seg.className = 'seg mount-seg';
     const opts = isPoly(v) ? [['floor', '床に沿わせる'], ['float', '浮かせる']] : [['floor', '床・台に置く'], ['wall', '壁に掛ける'], ['float', '浮かせる']];
@@ -2698,6 +2914,7 @@ function renderProps(el) {
       set: val => { beginEdit([activeKey]); const hh = holderOf(activeKey); hh.position.z += val / 1000 - heightAboveFloor(hh); hh.updateMatrixWorld(true); endEdit('掛ける高さ'); } })));
   }
   if (v?.type === 'line' || v?.type === 'route') return renderPolyCard(el, c, id, v);
+  if (v?.type === 'zone') return renderZoneCard(el, c, id, v, h);
   const dim = (i, label) => xformField(label, hh => dims(hh).getComponent(i) * 1000,
     (hh, val) => { const base = hh.userData.baseBox.getSize(new V3()).getComponent(i); if (base > 1e-6 && val > 0) hh.scale.setComponent(i, Math.sign(hh.scale.getComponent(i) || 1) * val / 1000 / base); }, { step: 5, min: 1 });
   // typing a height lifts a resting piece off its support, so it floats from then on
@@ -2739,6 +2956,31 @@ function renderProps(el) {
   el.appendChild(btns);
 }
 
+// a student's exhibit area: sizes edit the roster entry (shared), position and angle edit the zone
+function renderZoneCard(el, c, id, v, h) {
+  const r = store.roster[v.rid];
+  if (!r) { el.appendChild(prow('', Object.assign(document.createElement('div'), { className: 'note', textContent: '名簿から消された人の範囲です' }))); }
+  else {
+    const z = document.createElement('div'); z.className = 'note'; z.innerHTML = `<span class="ro-dot" style="background:${zemiColor(r.zemi)};border-color:${zemiColor(r.zemi)}"></span> `;
+    z.append(r.zemi + (r.place ? '・' + r.place : '') + (r.missing ? '・PDFになし' : '')); el.appendChild(prow('ゼミ', z));
+    const save = (patch, label) => commit([{ c: 'roster', id: v.rid, v: { ...store.roster[v.rid], ...patch } }], label);
+    const f = (label, get, set) => numField({ label, compact: true, step: 10, min: 10, get, set });
+    el.appendChild(prow('空間', f('幅', () => store.roster[v.rid]?.w, n => save({ w: Math.round(n) }, '空間の寸法を変更')), f('奥行', () => store.roster[v.rid]?.d, n => save({ d: Math.round(n) }, '空間の寸法を変更'))));
+    const item = k => store.roster[v.rid]?.item?.[k];
+    const setItem = (k, n) => { const cur = store.roster[v.rid]; const a = [...(cur.item || [Math.min(cur.w, 1200), Math.min(cur.d, 600), 900, 0, 0])]; a[k] = Math.round(n); save({ item: a }, 'ものの寸法を変更'); };
+    el.appendChild(prow('もの', f('幅', () => item(0), n => setItem(0, n)), f('奥行', () => item(1), n => setItem(1, n)), f('高さ', () => item(2), n => setItem(2, n))));
+  }
+  const loc = (i, label) => xformField(label, hh => hh.position.getComponent(i) * 1000, (hh, val) => hh.position.setComponent(i, val / 1000), { step: 5 });
+  el.appendChild(prow('位置', loc(0, 'X'), loc(1, 'Y')));
+  const rotRow = document.createElement('div'); rotRow.className = 'stack two';
+  const rot = xformField('角度', hh => hh.rotation.z / DEG, (hh, val) => { hh.rotation.z = val * DEG; }, { unit: '°', digits: 1, step: 0.5 });
+  const r90 = document.createElement('button'); r90.className = 'btn'; r90.textContent = '90° 回す';
+  r90.onclick = () => { beginEdit([activeKey]); const hh = holderOf(activeKey); hh.rotation.z += Math.PI / 2; hh.updateMatrixWorld(true); endEdit('90°回転'); };
+  rotRow.append(rot, r90); el.appendChild(prow('回転', rotRow));
+  const btns = document.createElement('div'); btns.className = 'btns';
+  const x = document.createElement('button'); x.className = 'btn danger'; x.textContent = '3D空間から外す'; x.onclick = deleteSelected; btns.appendChild(x);
+  el.appendChild(btns);
+}
 function renderPolyCard(el, c, id, v) {
   const L = polyLength(v.points);
   const num = (label, key, unit, step, digits, scale = 1, min = 0) => numField({ label, unit, step, digits, min, get: () => (store.objects[id]?.[key] ?? 0) * scale,

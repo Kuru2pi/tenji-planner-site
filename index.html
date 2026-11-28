@@ -25,6 +25,7 @@
     <button data-view="ceil" title="天井の配線・ダクトを下から見る">天井</button>
   </div>
   <button class="icon-btn list-btn" id="listBtn" title="オブジェクト一覧"><svg class="i" viewBox="0 0 16 16"><path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.01M2.5 8h.01M2.5 12h.01"/></svg></button>
+  <button class="chip" id="rosterBtn" title="出展者の名簿と展示範囲"><svg class="i" viewBox="0 0 16 16"><path d="M3 2.5h10v11H3zM5.5 5.5h5M5.5 8h5M5.5 10.5h3"/></svg>名簿</button>
   <div class="spacer"></div>
   <span class="chip-pair" title="スナップ（操作中は Ctrl で一時的に切り替え）"><button class="chip on" id="snapBtn"><svg class="i" viewBox="0 0 16 16"><path d="M4 2v6a4 4 0 0 0 8 0V2M4 5h3M9 5h3"/></svg>スナップ</button><div class="nf center hdr-num" id="snapInc"></div></span>
   <button class="chip on" id="labelsBtn" title="名前と寸法を表示">寸法ラベル</button>
@@ -79,6 +80,14 @@
     </div>
   </section>
 
+  <aside class="drawer roster hidden" id="rosterCol">
+    <div class="side-head">
+      <span class="side-title">名簿と展示範囲</span>
+      <span class="spacer"></span>
+      <button class="icon-btn" id="rosterClose" title="閉じる">✕</button>
+    </div>
+    <div id="rosterBody"></div>
+  </aside>
   <aside class="drawer hidden" id="leftCol">
     <div class="side-head">
       <span class="side-title">オブジェクト一覧</span>
