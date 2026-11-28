@@ -51,7 +51,7 @@ const writeJSON = (store, key, v) => { try { store.setItem(key, JSON.stringify(v
 const systemDark = () => { try { return matchMedia('(prefers-color-scheme: dark)').matches; } catch { return false; } };
 const prefs = Object.assign({ snap: true, snapInc: 10, clip: true, clipH: 3000, labels: true, xray: false, rightPanel: true, leftPanel: true,
   theme: document.documentElement.dataset.theme || (systemDark() ? 'dark' : 'light'), edges: true, sky: true, grid: false,
-  orient: 'global', boxW: 900, boxD: 450, boxH: 900, spaceSelectable: false, eye: 1600, name: '', color: '' },
+  orient: 'global', zoneNames: true, boxW: 900, boxD: 450, boxH: 900, spaceSelectable: false, eye: 1600, name: '', color: '' },
   readJSON(localStorage, 'planner-prefs') || {});
 const savePrefs = () => writeJSON(localStorage, 'planner-prefs', prefs);
 if (LOCAL) document.body.classList.add('local');
@@ -595,7 +595,7 @@ function updateLabel(h) {
   const lbl = h.userData.label; if (!lbl) return;
   const v = store.objects[h.userData.id]; if (!v) return;
   const d = dims(h);
-  lbl.visible = prefs.labels && h.visible;
+  lbl.visible = (v.type === 'zone' ? prefs.zoneNames : prefs.labels) && h.visible;   // exhibit names have their own switch
   lbl.position.set(0, 0, h.userData.baseBox.max.z);
   if (v.type === 'zone') {
     // just the name, tinted by seminar, so a whole seminar stays readable from above; sizes are in the card and roster
@@ -1068,6 +1068,12 @@ async function autoArrange() {
   if (!await askConfirm(`名簿の${ids.length}人分を、ゼミごとにまとめて並べます。入口・受付・通路（導線）はあけて、カフェとキッズのあたりはなるべく使いません。すでに置いた範囲も並べ直します。（元に戻す で戻せます）`, 'おまかせで並べる')) return;
   if (await arrangeZones(ids, { replace: true, routes: true })) frameAll();
 }
+function toggleZoneNames() {
+  prefs.zoneNames = !prefs.zoneNames; savePrefs();
+  for (const h of userHolders.values()) updateLabel(h);
+  renderRoster(); requestRender();
+  toast(prefs.zoneNames ? '展示範囲の名前を表示します' : '展示範囲の名前を隠しました');
+}
 async function clearZones() {
   const ops = Object.entries(store.objects).filter(([, v]) => v.type === 'zone').map(([id]) => ({ c: 'objects', id, v: null }));
   if (!ops.length) return;
@@ -1091,7 +1097,10 @@ function renderRoster() {
   bar.children[0].onclick = autoArrange; bar.children[1].onclick = clearZones; bar.children[1].disabled = !entries.length;
   const legend = document.createElement('div'); legend.className = 'ro-legend';
   legend.innerHTML = '<span><i class="lg-space"></i>空間（人が入る範囲・点線）</span><span><i class="lg-item"></i>もの（置く場所・実線）</span>';
-  tools.append(bar, legend);
+  const opts = document.createElement('div'); opts.className = 'ro-opts';
+  opts.innerHTML = `<button class="chip${prefs.zoneNames ? ' on' : ''}" title="3D空間・平面図に出る展示範囲の名前">名前を表示</button>`;
+  opts.firstChild.onclick = toggleZoneNames;
+  tools.append(bar, opts, legend);
   if (!entries.length) {
     el.innerHTML = '<div class="ro-empty">名簿がまだありません。<br>最終審査会の展示場所PDFから測った43人分（ゼミ・展示範囲・ものの寸法）を読み込めます。</div>';
     const b = document.createElement('button'); b.className = 'btn primary'; b.textContent = '名簿を読み込む'; b.onclick = loadDefaultRoster; el.appendChild(b);
@@ -2940,6 +2949,7 @@ function renderUI() {
   renderOutliner(); renderRight(); renderRoster(); renderStats(); renderLastOp(); updateViewInfo(); renderSceneTabs();
   $('undoBtn').disabled = !undoStack.length; $('redoBtn').disabled = !redoStack.length;
   $('snapBtn').classList.toggle('on', prefs.snap); $('labelsBtn').classList.toggle('on', prefs.labels);
+  $('zoneNamesBtn').classList.toggle('on', prefs.zoneNames);
   $('orientBtn').textContent = prefs.orient === 'local' ? 'ローカル' : 'グローバル';
 }
 const ICON = {
@@ -3263,6 +3273,7 @@ $('snapBtn').onclick = () => { prefs.snap = !prefs.snap; savePrefs(); applyGizmo
 $('snapInc').replaceWith(Object.assign(numField({ label: '', step: 1, min: 1, get: () => prefs.snapInc, set: v => { prefs.snapInc = Math.max(1, Math.round(v)); savePrefs(); applyGizmoSnap(); } }), { id: 'snapInc', className: 'nf center hdr-num' }));
 $('clipBtn').onclick = () => { prefs.clip = !prefs.clip; savePrefs(); applyClip(); };
 $('clipH').replaceWith(Object.assign(numField({ label: '', step: 10, min: 100, get: () => prefs.clipH, set: v => { prefs.clipH = Math.round(v); savePrefs(); applyClip(); }, live: v => { prefs.clipH = Math.round(v); applyClip(); }, end: () => savePrefs() }), { id: 'clipH', className: 'nf center hdr-num' }));
+$('zoneNamesBtn').onclick = toggleZoneNames;
 $('labelsBtn').onclick = () => { prefs.labels = !prefs.labels; savePrefs(); for (const h of userHolders.values()) updateLabel(h); scheduleUI(); requestRender(); };
 $('xrayBtn').onclick = () => { prefs.xray = !prefs.xray; savePrefs(); applyXray(); };
 $('orientBtn').onclick = () => { prefs.orient = prefs.orient === 'local' ? 'global' : 'local'; savePrefs(); attachGizmo(); scheduleUI(); };
