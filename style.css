@@ -241,6 +241,7 @@ body.local #peers { display: none; }
 .drawer .spacer { flex: 1; }
 #rosterBody { flex: 1; overflow: auto; padding: 0 10px 14px; }
 .ro-empty { color: var(--muted); line-height: 1.7; margin: 6px 4px 12px; }
+#rosterTools { padding: 0 10px 4px; border-bottom: 1px solid var(--line); }
 .ro-bar { display: flex; gap: 6px; margin-bottom: 8px; }
 .ro-bar .btn { flex: 1; }
 .ro-legend { display: flex; gap: 12px; color: var(--muted); font-size: 11px; margin: 0 2px 6px; }
@@ -270,3 +271,4 @@ body.local #peers { display: none; }
 .ro-num::placeholder { color: var(--muted); }
 .ro-x { color: var(--muted); }
 .lbl3d.zone { font-size: 10.5px; padding: 1px 6px 1px 5px; border-left: 3px solid var(--zc); }
+#rightCol.min #rightBody > *:not(.props-title) { display: none; }

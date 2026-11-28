@@ -876,14 +876,19 @@ function venueRouteOps() {
 const GRID = 0.25;
 let floorGrid = null;
 // the visible space merged into one mesh with one BVH (one test per ray instead of a thousand), floor triangles remembered
-function mergedSpace() {
+function mergedSpace(area) {
   const chunks = [], floorTris = []; let tri = 0, len = 0;
   spaceRoot.updateMatrixWorld(true);
+  const bb = new THREE.Box3();
   for (const h of spaceHolders.values()) {
     if (!h.visible) continue;
     const floor = h.userData.role === 'floor';
     h.traverse(o => {
       if (!o.isMesh) return;
+      // ceiling ducts, lights and anything off the floor plan can't be in the way: leave them out (they are most of the triangles)
+      if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+      bb.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+      if (!floor && (bb.min.z > 2.4 || !bb.intersectsBox(area))) return;
       const src = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry;
       const pos = new THREE.BufferAttribute(new Float32Array(src.attributes.position.array), 3).applyMatrix4(o.matrixWorld);
       const n = pos.count / 3; if (floor) floorTris.push([tri, tri + n]); tri += n;
@@ -896,21 +901,34 @@ function mergedSpace() {
   mesh.userData.isFloor = f => floorTris.some(([a, b]) => f >= a && f < b);
   return mesh;
 }
-function getFloorGrid() {
-  if (floorGrid) return floorGrid;
+const getFloorGrid = () => floorGrid;
+let floorGridJob = null;
+// built once, a few rows at a time so the page never freezes (Safari especially)
+function ensureFloorGrid() {
+  if (floorGrid) return Promise.resolve(floorGrid);
+  if (floorGridJob) return floorGridJob;
+  return floorGridJob = buildFloorGrid().finally(() => { floorGridJob = null; });
+}
+async function buildFloorGrid() {
   const fl = [...spaceHolders.values()].find(h => h.userData.role === 'floor' && h.visible); if (!fl) return null;
+  toast('床の空きを調べています…', 60000);
+  await new Promise(r => setTimeout(r, 30));
   const b = worldBox(fl), nx = Math.ceil((b.max.x - b.min.x) / GRID), ny = Math.ceil((b.max.y - b.min.y) / GRID);
   const z = new Float32Array(nx * ny).fill(NaN), rc = new THREE.Raycaster(), o = new V3(), down = new V3(0, 0, -1), up = new V3(0, 0, 1);
-  const m = mergedSpace(), hits = [];
+  const m = mergedSpace(b.clone().expandByScalar(1)), hits = [];
   rc.firstHitOnly = true;
-  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-    rc.set(o.set(b.min.x + (i + 0.5) * GRID, b.min.y + (j + 0.5) * GRID, 2.2), down); rc.far = Infinity;
-    hits.length = 0; m.raycast(rc, hits); const hit = hits[0];
-    if (!hit || !m.userData.isFloor(Math.floor(hit.face.a / 3))) continue;   // the BVH reorders faces; vertices stay put
-    // and looking up from the floor nothing is in the way (walls without a bottom face let the downward look through)
-    rc.set(o.setZ(hit.point.z + 0.05), up); rc.far = 2.1;
-    hits.length = 0; m.raycast(rc, hits);
-    if (!hits.length) z[j * nx + i] = hit.point.z;
+  let t0 = performance.now();
+  for (let j = 0; j < ny; j++) {
+    for (let i = 0; i < nx; i++) {
+      rc.set(o.set(b.min.x + (i + 0.5) * GRID, b.min.y + (j + 0.5) * GRID, 2.2), down); rc.far = Infinity;
+      hits.length = 0; m.raycast(rc, hits); const hit = hits[0];
+      if (!hit || !m.userData.isFloor(Math.floor(hit.face.a / 3))) continue;   // the BVH reorders faces; vertices stay put
+      // and looking up from the floor nothing is in the way (walls without a bottom face let the downward look through)
+      rc.set(o.setZ(hit.point.z + 0.05), up); rc.far = 2.1;
+      hits.length = 0; m.raycast(rc, hits);
+      if (!hits.length) z[j * nx + i] = hit.point.z;
+    }
+    if (performance.now() - t0 > 30) { toast(`床の空きを調べています… ${Math.round(j / ny * 100)}%`, 60000); await new Promise(r => setTimeout(r, 0)); t0 = performance.now(); }
   }
   m.geometry.disposeBoundsTree(); m.geometry.dispose();
   // small islands of blocked floor are pillars: an exhibit area may wrap around one, so they count as floor
@@ -930,6 +948,7 @@ function getFloorGrid() {
     const h = comp.map(k => [k - 1, k + 1, k - nx, k + nx].map(q => z[q]).find(v => v !== undefined && !isNaN(v))).find(v => v !== undefined);
     if (h !== undefined) for (const k of comp) z[k] = h;     // ≤ 1.5 m² ringed by floor: a pillar
   }
+  toast('', 1);
   return floorGrid = { x0: b.min.x, y0: b.min.y, nx, ny, z };
 }
 // blocked cells (no floor, or something already standing there) as a summed-area table, so any rectangle tests in O(1)
@@ -975,66 +994,78 @@ function viewFloorPoint() {
   return p && BUILDING.containsPoint(p.setZ(1)) ? p : nav.target.clone();
 }
 const zoneOf = rid => Object.entries(store.objects).find(([, v]) => v.type === 'zone' && v.rid === rid)?.[0];
-// put one person's zone on the nearest free floor around the middle of the view
-function placeZone(rid) {
-  const r = store.roster[rid]; if (!r) return;
-  const have = zoneOf(rid); if (have) { setSelection(['objects:' + have], 'objects:' + have); frameSelected(); return; }
-  const g = getFloorGrid(); if (!g) return toast('展示空間を読み込み中です');
-  const near = viewFloorPoint();
-  const spot = findSpot(g, blockedTable(g), r.w / 1000, r.d / 1000, near) || findSpot(g, blockedTable(g, null, true), r.w / 1000, r.d / 1000, near);
-  if (!spot) return toast('空いている床が見つかりません。ほかの配置を動かしてから試してください', 3500);
-  const id = rid + '-z';
-  commit([{ c: 'objects', id, v: newEntity({ type: 'zone', rid, name: r.name, loc: [spot.x, spot.y, spot.z], rot: [0, 0, spot.rot], color: null, mount: 'floor' }) }], r.name + 'の展示範囲を置く');
-  setSelection(['objects:' + id], 'objects:' + id);
-}
-// lay everyone out by seminar: starting at the entrance, each seminar grows as one cluster and the next starts where the
-// last ended; entrance, reception and the walking routes stay clear, and the cafe / kids corner is used only as a last resort
-async function autoArrange() {
-  const ids = Object.keys(store.roster).sort((a, b) => (store.roster[a].order ?? 0) - (store.roster[b].order ?? 0)); if (!ids.length) return;
-  if (!await askConfirm(`名簿の${ids.length}人分を、ゼミごとにまとめて並べます。入口・受付・通路（導線）はあけて、カフェとキッズのあたりはなるべく使いません。すでに置いた範囲も並べ直します。（元に戻す で戻せます）`, 'おまかせで並べる')) return;
-  const g = getFloorGrid(); if (!g) return toast('展示空間を読み込み中です');
+// place roster people on free floor in one go (one table, one undo step). Each seminar grows as one cluster from `start`;
+// entrance, reception and the walking routes stay clear, and the cafe / kids corner is used only as a last resort.
+// replace: everyone given is (re)placed and other zones are ignored; otherwise zones already standing stay and block.
+async function arrangeZones(ids, { replace = false, start = null, label = 'おまかせ配置', routes = false } = {}) {
+  const g = await ensureFloorGrid(); if (!g) { toast('展示空間を読み込み中です'); return null; }
   toast('並べています…', 20000);
   await new Promise(r => setTimeout(r, 30));
-  const zoneIds = new Set(Object.entries(store.objects).filter(([, v]) => v.type === 'zone').map(([id]) => id));
-  const T = blockedTable(g, zoneIds), ops = [], late = [], skipped = [];
+  const moving = new Set(ids.map(zoneOf).filter(Boolean));
+  const T = blockedTable(g, replace ? new Set(Object.entries(store.objects).filter(([, v]) => v.type === 'zone').map(([id]) => id)) : moving);
+  const ops = [], late = [], skipped = [], placedAt = new Map();
   const put = (rid, spot) => {
     const r = store.roster[rid], hw = (spot.rot ? r.d : r.w) / 2000, hd = (spot.rot ? r.w : r.d) / 2000;
     T.mark(new THREE.Box3(new V3(spot.x - hw, spot.y - hd, 0), new V3(spot.x + hw, spot.y + hd, 1)), 0.15);
     const id = zoneOf(rid) || rid + '-z', old = store.objects[id];
     ops.push({ c: 'objects', id, v: { ...(old || newEntity({ type: 'zone', rid, name: r.name, color: null, mount: 'floor' })), loc: [spot.x, spot.y, spot.z], rot: [0, 0, spot.rot] } });
+    placedAt.set(rid, new V3(spot.x, spot.y, 0));
   };
   const bySem = new Map(); for (const rid of ids) { const z = store.roster[rid].zemi; if (!bySem.has(z)) bySem.set(z, []); bySem.get(z).push(rid); }
   // seminars with pieces too deep for the corridor's side strips go first, into the gallery; the rest start at the entrance
   const deep = m => m.some(rid => Math.min(store.roster[rid].w, store.roster[rid].d) > 3600);
   const order = [...bySem].sort((a, b) => deep(b[1]) - deep(a[1]));
-  let near = planToWorld(60.5, 7.6);   // the entrance
-  for (const [, members] of order) {
-    const start = deep(members) ? planToWorld(93, 12) : near;
+  let near = start || planToWorld(60.5, 7.6);   // the entrance
+  for (const [zemi, members] of order) {
+    // next to members of this seminar already standing, if any
+    const standing = Object.values(store.objects).filter(v => v.type === 'zone' && store.roster[v.rid]?.zemi === zemi && !ids.includes(v.rid)).map(v => new V3(v.loc[0], v.loc[1], 0));
+    const from = standing.length ? standing.reduce((a, p) => a.add(p), new V3()).divideScalar(standing.length) : start ? start : deep(members) ? planToWorld(93, 12) : near;
     members.sort((a, b) => store.roster[b].w * store.roster[b].d - store.roster[a].w * store.roster[a].d);   // big ones first pack better
-    const placed = [];
+    const placed = [...standing];
     for (const rid of members) {
-      const r = store.roster[rid], c = placed.length ? placed.reduce((a, p) => a.add(p), new V3()).divideScalar(placed.length) : start;
+      const r = store.roster[rid], c = placed.length ? placed.reduce((a, p) => a.add(p), new V3()).divideScalar(placed.length) : from;
       const spot = findSpot(g, T, r.w / 1000, r.d / 1000, c, 0.15);
       if (!spot) { late.push([rid, c]); continue; }
-      put(rid, spot); placed.push(new V3(spot.x, spot.y, 0));
+      put(rid, spot); placed.push(placedAt.get(rid));
+      await new Promise(r => setTimeout(r, 0));   // let the page breathe between people
     }
     if (placed.length && !deep(members)) near = placed[placed.length - 1];
   }
   // whoever did not fit may use the cafe / kids corner
   if (late.length) {
-    const T2 = blockedTable(g, zoneIds, true); for (const [b, pad] of T.marks) T2.mark(b, pad);
+    const T2 = blockedTable(g, replace ? new Set(Object.entries(store.objects).filter(([, v]) => v.type === 'zone').map(([id]) => id)) : moving, true);
+    for (const [b, pad] of T.marks) T2.mark(b, pad);
     Object.assign(T, T2);
     for (const [rid, c] of late) {
       const r = store.roster[rid], spot = findSpot(g, T, r.w / 1000, r.d / 1000, c, 0.15);
       if (spot) put(rid, spot);
-      else { skipped.push(r.name); const old = zoneOf(rid); if (old) ops.push({ c: 'objects', id: old, v: null }); }   // no stale copy left overlapping others
+      else { skipped.push(r.name); const old = zoneOf(rid); if (old && replace) ops.push({ c: 'objects', id: old, v: null }); }   // no stale copy left overlapping others
     }
   }
-  const routes = venueRouteOps();
-  if (ops.length || routes.length) commit([...ops, ...routes], 'おまかせ配置');
-  const cafe = late.length - skipped.length;
-  toast((skipped.length ? `置ききれなかった人（3D空間から外しました）：${skipped.join('、')}` : `${ops.length}人分を並べました`) + (cafe ? `（${cafe}人はカフェ・キッズ付近）` : ''), skipped.length || cafe ? 6000 : 2500);
-  frameAll();
+  const all = [...ops, ...(routes ? venueRouteOps() : [])];
+  if (all.length) commit(all, label);
+  const cafe = late.length - skipped.length, n = placedAt.size;
+  toast((skipped.length ? `${n}人分を置きました。置ききれなかった人：${skipped.join('、')}` : `${n}人分を置きました`) + (cafe ? `（${cafe}人はカフェ・キッズ付近）` : ''), skipped.length || cafe ? 6000 : 2500);
+  return placedAt;
+}
+// one person: near the middle of the view; clicking someone already placed shows them
+async function placeZone(rid) {
+  const r = store.roster[rid]; if (!r) return;
+  const have = zoneOf(rid); if (have) { setSelection(['objects:' + have], 'objects:' + have); frameSelected(); return; }
+  const at = await arrangeZones([rid], { start: viewFloorPoint(), label: r.name + 'の展示範囲を置く' });
+  const id = zoneOf(rid); if (at?.size && id) setSelection(['objects:' + id], 'objects:' + id);
+}
+// one seminar: whoever is not placed yet, next to their seminar if some already stand
+async function placeSeminar(zemi) {
+  const ids = Object.keys(store.roster).filter(id => store.roster[id].zemi === zemi && !zoneOf(id));
+  if (!ids.length) return toast(zemi + 'は全員置いてあります');
+  await arrangeZones(ids, { label: zemi + 'を置く' });
+}
+async function autoArrange() {
+  if (!Object.keys(store.roster).length) loadDefaultRoster();
+  const ids = Object.keys(store.roster).sort((a, b) => (store.roster[a].order ?? 0) - (store.roster[b].order ?? 0));
+  if (!await askConfirm(`名簿の${ids.length}人分を、ゼミごとにまとめて並べます。入口・受付・通路（導線）はあけて、カフェとキッズのあたりはなるべく使いません。すでに置いた範囲も並べ直します。（元に戻す で戻せます）`, 'おまかせで並べる')) return;
+  if (await arrangeZones(ids, { replace: true, routes: true })) frameAll();
 }
 async function clearZones() {
   const ops = Object.entries(store.objects).filter(([, v]) => v.type === 'zone').map(([id]) => ({ c: 'objects', id, v: null }));
@@ -1052,16 +1083,19 @@ function renderRoster() {
   if (document.activeElement && el.contains(document.activeElement) && document.activeElement.matches('input')) return;   // keep the caret
   const top = el.scrollTop; el.innerHTML = '';
   const entries = Object.entries(store.roster).sort((a, b) => (a[1].order ?? 0) - (b[1].order ?? 0));
+  // the arrange buttons stay pinned above the list
+  const tools = $('rosterTools'); tools.innerHTML = '';
+  const bar = document.createElement('div'); bar.className = 'ro-bar';
+  bar.innerHTML = '<button class="btn primary">おまかせ配置</button><button class="btn">すべて外す</button>';
+  bar.children[0].onclick = autoArrange; bar.children[1].onclick = clearZones; bar.children[1].disabled = !entries.length;
+  const legend = document.createElement('div'); legend.className = 'ro-legend';
+  legend.innerHTML = '<span><i class="lg-space"></i>空間（人が入る範囲・点線）</span><span><i class="lg-item"></i>もの（置く場所・実線）</span>';
+  tools.append(bar, legend);
   if (!entries.length) {
     el.innerHTML = '<div class="ro-empty">名簿がまだありません。<br>最終審査会の展示場所PDFから測った43人分（ゼミ・展示範囲・ものの寸法）を読み込めます。</div>';
     const b = document.createElement('button'); b.className = 'btn primary'; b.textContent = '名簿を読み込む'; b.onclick = loadDefaultRoster; el.appendChild(b);
     return;
   }
-  const bar = document.createElement('div'); bar.className = 'ro-bar';
-  bar.innerHTML = '<button class="btn primary">おまかせ配置</button><button class="btn">すべて外す</button>';
-  bar.children[0].onclick = autoArrange; bar.children[1].onclick = clearZones; el.appendChild(bar);
-  const legend = document.createElement('div'); legend.className = 'ro-legend';
-  legend.innerHTML = '<span><i class="lg-space"></i>空間（人が入る範囲・点線）</span><span><i class="lg-item"></i>もの（置く場所・実線）</span>'; el.appendChild(legend);
   const groups = new Map(); for (const [id, r] of entries) { if (!groups.has(r.zemi)) groups.set(r.zemi, []); groups.get(r.zemi).push([id, r]); }
   const num = (val, set, title) => {
     const i = document.createElement('input'); i.className = 'ro-num'; i.value = val ?? ''; i.title = title; i.inputMode = 'numeric';
@@ -1075,7 +1109,7 @@ function renderRoster() {
     const area = list.reduce((a, [, r]) => a + r.w * r.d / 1e6, 0), placed = list.filter(([id]) => zoneOf(id)).length;
     sec.innerHTML = `<div class="ro-head"><i style="background:${zemiColor(zemi)}"></i><b></b><span class="ro-sum">${list.length}人・${area.toFixed(1)} m²・配置 ${placed}/${list.length}</span><button class="btn small">ゼミを置く</button></div>`;
     sec.querySelector('b').textContent = zemi;
-    sec.querySelector('button').onclick = () => { for (const [id] of list) if (!zoneOf(id)) placeZone(id); };
+    sec.querySelector('button').onclick = () => placeSeminar(zemi);
     for (const [id, r] of list) {
       const row = document.createElement('div'); const zid = zoneOf(id);
       row.className = 'ro-row' + (zid ? ' placed' : '') + (zid && selected.has('objects:' + zid) ? ' sel' : '');
@@ -2762,7 +2796,7 @@ $('moreBtn').onclick = () => { const r = $('moreBtn').getBoundingClientRect(); o
 $('leftClose').onclick = () => $('leftCol').classList.add('hidden');
 document.addEventListener('pointerdown', e => { const pop = $('settings'); if (!pop.classList.contains('hidden') && !pop.contains(e.target) && !e.target.closest('#menuLayer, #moreBtn')) pop.classList.add('hidden'); });
 $('addBtn').onclick = () => { const r = $('addBtn').getBoundingClientRect(); openMenu(addMenu(), r.left, r.bottom + 4); };
-$('rosterBtn').onclick = () => { $('rosterCol').classList.toggle('hidden'); $('leftCol').classList.add('hidden'); $('rosterBtn').classList.toggle('on', !$('rosterCol').classList.contains('hidden')); renderRoster(); };
+$('rosterBtn').onclick = () => { $('rosterCol').classList.toggle('hidden'); $('leftCol').classList.add('hidden'); $('rosterBtn').classList.toggle('on', !$('rosterCol').classList.contains('hidden')); renderRoster(); if (spaceHolders.size) ensureFloorGrid(); };   // look at the floor ahead of the first placement
 $('rosterClose').onclick = () => { $('rosterCol').classList.add('hidden'); $('rosterBtn').classList.remove('on'); };
 $('shareBtn').onclick = () => CLOUD ? shareLinkDialog() : startSharing();
 $('shareBtn').classList.toggle('hidden', !window.PLANNER_LOCAL || !DB);
@@ -3003,12 +3037,15 @@ const SWATCHES = ['#f2f0ea', '#ffffff', '#9a9894', '#3a3936', '#c9a77c', '#7d8f6
 function renderProps(el) {
   const [c, id] = splitKey(activeKey), h = holderOf(activeKey), v = c === 'objects' ? store.objects[id] : null;
   const title = document.createElement('div'); title.className = 'props-title';
-  title.innerHTML = '<input class="tf"><button class="icon-btn" title="選択を解除（Esc）">✕</button>';
+  title.innerHTML = `<input class="tf"><button class="icon-btn fold" title="${prefs.cardMin ? '寸法などを開く' : '小さくたたむ'}">${prefs.cardMin ? '<svg class="i" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg>' : '<svg class="i" viewBox="0 0 16 16"><path d="m4 10 4-4 4 4"/></svg>'}</button><button class="icon-btn" title="選択を解除（Esc）">✕</button>`;
   const nameIn = title.querySelector('input'); nameIn.value = v ? v.name : displayName(activeKey); nameIn.disabled = !v;
   nameIn.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') nameIn.blur(); };
   nameIn.onchange = () => { const n = nameIn.value.trim(); if (v && n) commit([{ c, id, v: { ...store.objects[id], name: n } }], '名前を変更'); };
-  title.querySelector('button').onclick = () => setSelection([], null);
+  title.querySelector('.fold').onclick = () => { prefs.cardMin = !prefs.cardMin; savePrefs(); renderRight(); };
+  title.querySelector('button:last-child').onclick = () => setSelection([], null);
   el.appendChild(title);
+  $('rightCol').classList.toggle('min', !!prefs.cardMin);
+  if (prefs.cardMin) return;   // folded: just the name
 
   if (v && v.type !== 'zone') {
     // how the piece sits: resting on the floor / a table top, hanging on a wall, or floating where it is
