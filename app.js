@@ -39,8 +39,13 @@ const isTyping = e => e.target.closest?.('input, textarea, select, [contentedita
 // =====================================================================
 // Preferences (per PC, not shared)
 // =====================================================================
-// Standalone mode (published page without the server): the layout lives in this browser only.
-const LOCAL = !!window.PLANNER_LOCAL;
+// Published page: with a room in the link (#r=…) and a database configured (config.js) everyone edits one shared layout
+// on Firebase Realtime Database; without one, the layout lives in this browser only.
+const DB = String(window.PLANNER_DB || '').replace(/\/+$/, '');
+const ROOM = (location.hash.match(/[#&]r=([\w-]{8,})/) || [])[1] || '';
+const CLOUD = !!(window.PLANNER_LOCAL && DB && ROOM);
+const LOCAL = !!window.PLANNER_LOCAL && !CLOUD;
+addEventListener('hashchange', () => location.reload());
 const readJSON = (store, key) => { try { return JSON.parse(store.getItem(key) || 'null'); } catch { return null; } };
 const writeJSON = (store, key, v) => { try { store.setItem(key, JSON.stringify(v)); } catch {} };
 const systemDark = () => { try { return matchMedia('(prefers-color-scheme: dark)').matches; } catch { return false; } };
@@ -70,7 +75,80 @@ function connectLocal() {
   syncAll();
 }
 function saveLocalDoc() { clearTimeout(localSaveTimer); localSaveTimer = setTimeout(() => writeJSON(localStorage, LOCAL_DOC, store), 300); }
+// ---------- shared room on Firebase Realtime Database (REST + event stream, no SDK) ----------
+// keys may not contain . # $ [ ] /, so those are %-escaped (space part names like "Cube.001")
+const fbKey = k => String(k).replace(/[%.#$\[\]\/]/g, ch => '%' + ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'));
+const fbUnkey = k => k.replace(/%([0-9A-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+const roomURL = (path, room = ROOM) => `${DB}/rooms/${room}/${path.split('/').map(encodeURIComponent).join('/')}.json`;
+const fbColl = o => Object.fromEntries(Object.entries(o || {}).map(([k, v]) => [fbUnkey(k), v]));
+const fbPatch = (body, room = ROOM) => fetch(roomURL('doc', room), { method: 'PATCH', body: JSON.stringify(body) }).then(r => { if (!r.ok) throw new Error(r.status); });
+const presence = new Map();
+function connectCloud() {
+  const es = new EventSource(roomURL('doc'));
+  const apply = (path, data) => {
+    const seg = path.split('/').filter(Boolean).map(fbUnkey);
+    if (!seg.length) {                                                  // first message: the whole layout
+      for (const c of Object.keys(store)) store[c] = fbColl(data?.[c]);
+      for (const o of outbox.flatMap(b => b.live || [b])) setLocal(o, true);   // keep edits not written yet
+      setConn(true); syncAll(); renderPeers(); return;
+    }
+    const [c, id] = seg; if (!(c in store)) return;
+    if (seg.length === 1) { store[c] = fbColl(data); syncAll(); return; }
+    if (seg.length === 2) setLocal({ c, id, v: data }, editing?.keys.includes(c + ':' + id));
+    else fetch(roomURL(`doc/${c}/${fbKey(id)}`)).then(r => r.json()).then(v => setLocal({ c, id, v }));   // partial change: take the whole piece
+  };
+  es.addEventListener('put', e => { const d = JSON.parse(e.data); apply(d.path, d.data); refreshPanels(); });
+  es.addEventListener('patch', e => { const d = JSON.parse(e.data); for (const [k, v] of Object.entries(d.data || {})) apply(d.path.replace(/\/$/, '') + '/' + k, v); refreshPanels(); });
+  es.addEventListener('cancel', () => { setConn(false); toast('共有データを読めません（データベースのルールを確認してください）', 6000); });
+  es.onerror = () => setConn(false);
+  // who is here: everyone writes a heartbeat; anyone silent for a minute has left
+  const ps = new EventSource(roomURL('presence'));
+  const pApply = (path, data) => {
+    const seg = path.split('/').filter(Boolean);
+    if (!seg.length) { presence.clear(); for (const [k, v] of Object.entries(data || {})) presence.set(k, v); }
+    else if (data == null) presence.delete(seg[0]); else presence.set(seg[0], seg.length === 1 ? data : { ...presence.get(seg[0]), [seg[1]]: data });
+    refreshPeers();
+  };
+  ps.addEventListener('put', e => { const d = JSON.parse(e.data); pApply(d.path, d.data); });
+  ps.addEventListener('patch', e => { const d = JSON.parse(e.data); for (const [k, v] of Object.entries(d.data || {})) pApply(d.path.replace(/\/$/, '') + '/' + k, v); });
+  setInterval(() => { sendPresence(true); refreshPeers(); }, 20000);
+  if (readJSON(sessionStorage, 'planner-show-link')) { sessionStorage.removeItem('planner-show-link'); setTimeout(shareLinkDialog, 600); }
+  addEventListener('pagehide', () => fetch(roomURL('presence/' + me.id), { method: 'DELETE', keepalive: true }));
+  sendPresence(true);
+}
+// make a shared room from what is on screen now, then open it (the link is the key: whoever has it can edit)
+async function startSharing() {
+  if (!DB) return askConfirm('共同編集用のデータベースがまだ設定されていません（config.js）。', 'OK');
+  if (!await askConfirm('今の配置をコピーして、みんなで同時に編集できる「共有の部屋」を作ります。リンクを知っている人は誰でも見て編集できます。', '共有の部屋を作る')) return;
+  toast('共有の部屋を作っています…', 60000);
+  const room = rid().slice(0, 16);
+  try {
+    const done = new Set();
+    for (const v of Object.values(store.objects)) {
+      if (!v.asset?.id || done.has(v.asset.id)) continue; done.add(v.asset.id);
+      try { await cloudPutAsset(v.asset.id, v.asset.name, await idbGet(v.asset.id), room); } catch (e) { console.warn(e); toast('持っていけなかったファイル：' + v.asset.name, 4000); }
+    }
+    const body = { 'meta/created': Date.now() };
+    for (const c of Object.keys(store)) for (const [id, v] of Object.entries(store[c])) body[c + '/' + fbKey(id)] = v;
+    await fbPatch(body, room);
+    writeJSON(sessionStorage, 'planner-show-link', true);
+    location.hash = 'r=' + room;   // reloads into the room
+  } catch (e) { toast('共有の部屋を作れませんでした：' + e.message, 6000); }
+}
+const roomLink = () => location.origin + location.pathname + '#r=' + ROOM;
+async function shareLinkDialog() {
+  const ok = await dialogShell('このリンクを送ると、同じ配置をみんなで同時に編集できます', `<input class="tf" readonly value="${roomLink()}">`, 'リンクをコピー');
+  if (ok == null || ok === false) return;
+  try { await navigator.clipboard.writeText(roomLink()); toast('リンクをコピーしました'); } catch { toast('リンクを選んでコピーしてください'); }
+}
+function refreshPeers() {
+  const now = Date.now();
+  peers = [...presence.entries()].filter(([id, p]) => id === me.id || now - (p.t || 0) < 60000).map(([id, p]) => ({ id, name: p.name, color: p.color, sel: p.sel || [] }));
+  if (!peers.some(p => p.id === me.id)) peers.unshift({ id: me.id, name: prefs.name || 'ゲスト', color: prefs.color || '#888', sel: [...selected] });
+  renderPeers(); updateRemoteSelection();
+}
 function connect() {
+  if (CLOUD) return connectCloud();
   if (LOCAL) return connectLocal();
   const q = new URLSearchParams({ client: me.id, name: prefs.name || 'ゲスト', color: prefs.color || '#888' });
   const es = new EventSource('/api/events?' + q);
@@ -107,8 +185,13 @@ async function flush() {
   const batch = outbox.splice(0, outbox.length);
   const ops = batch.flatMap(b => b.live || [b]);
   try {
-    const r = await fetch('/api/ops', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ client: me.id, ops }) });
-    if (!r.ok) throw new Error(r.status);
+    if (CLOUD) {
+      const body = {}; for (const o of ops) body[o.c + '/' + fbKey(o.id)] = o.v ?? null;
+      await fbPatch(body); setConn(true);
+    } else {
+      const r = await fetch('/api/ops', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ client: me.id, ops }) });
+      if (!r.ok) throw new Error(r.status);
+    }
   } catch {
     outbox.unshift(...ops); setConn(false);
     await new Promise(r => setTimeout(r, 1500));
@@ -116,9 +199,14 @@ async function flush() {
   sending = false; if (outbox.length) flush();
 }
 let presenceTimer = null;
-function sendPresence() {
+function sendPresence(now) {
   if (LOCAL) return;
   clearTimeout(presenceTimer);
+  if (CLOUD) {
+    const put = () => fetch(roomURL('presence/' + me.id), { method: 'PUT', body: JSON.stringify({ name: prefs.name || 'ゲスト', color: prefs.color || '#888', sel: [...selected], t: Date.now() }) }).catch(() => {});
+    if (now) put(); else presenceTimer = setTimeout(put, 150);
+    return;
+  }
   presenceTimer = setTimeout(() => fetch('/api/presence', { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ client: me.id, sel: [...selected] }) }).catch(() => {}), 120);
 }
@@ -699,7 +787,7 @@ const MODEL_EXT = new Set(['glb', 'gltf', 'obj', 'fbx', 'stl']);
 function loadAsset(asset, buffer) {
   if (assetCache.has(asset.id)) return assetCache.get(asset.id);
   const p = (async () => {
-    const buf = buffer || (LOCAL ? await (await idbGet(asset.id)).arrayBuffer() : await (await fetch('/assets/' + asset.id)).arrayBuffer());
+    const buf = buffer || (CLOUD ? await cloudAsset(asset.id) : LOCAL ? await (await idbGet(asset.id)).arrayBuffer() : await (await fetch('/assets/' + asset.id)).arrayBuffer());
     return parseAsset(buf, asset.ext || extOf(asset.name));
   })();
   assetCache.set(asset.id, p);
@@ -734,7 +822,22 @@ async function idbGet(id) {
   const b = await new Promise((res, rej) => { const r = db.transaction('a').objectStore('a').get(id); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
   if (!b) throw new Error('ファイルがこのブラウザに見つかりません'); return b;
 }
+// in a shared room, imported files are kept in the database as base64 (the free plan has 1 GB in all)
+const ASSET_MAX = 15 * 1024 * 1024;
+function toBase64(buf) { const u = new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
+async function cloudPutAsset(id, name, blob, room = ROOM) {
+  if (blob.size > ASSET_MAX) throw new Error('共有できるのは15 MBまでのファイルです');
+  const r = await fetch(roomURL('assets/' + id, room), { method: 'PUT', body: JSON.stringify({ name, data: toBase64(await blob.arrayBuffer()) }) });
+  if (!r.ok) throw new Error('アップロードに失敗しました（' + r.status + '）');
+}
+async function cloudAsset(id) {
+  const b64 = await (await fetch(roomURL(`assets/${id}/data`))).json();
+  if (!b64) throw new Error('共有データにファイルがありません');
+  const bin = atob(b64), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return u.buffer;
+}
 async function uploadAsset(file) {
+  if (CLOUD) { const id = rid(); await cloudPutAsset(id, file.name, file); return { id, name: file.name }; }
   if (LOCAL) { const id = rid(); await idbPut(id, file); return { id, name: file.name }; }
   const r = await fetch('/api/assets?name=' + encodeURIComponent(file.name), { method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file });
   if (!r.ok) throw new Error('アップロードに失敗しました（' + r.status + '）');
@@ -2319,6 +2422,8 @@ function buildMenuBar(el, menus) {
   }
 }
 const moreMenu = () => [
+  ...(CLOUD ? [{ label: '共有リンクをコピー', action: shareLinkDialog }, { label: '共有の部屋を出て、自分だけの配置に戻る', action: () => { location.hash = ''; } }, '-']
+    : window.PLANNER_LOCAL && DB ? [{ label: 'みんなで編集する（共有リンクを作る）…', action: startSharing }, '-'] : []),
   { label: 'オブジェクト一覧（削除した壁・床も）', action: () => { $('leftCol').classList.remove('hidden'); renderOutliner(); } },
   { label: '表示とスナップの設定', action: () => $('settings').classList.toggle('hidden') },
   '-',
@@ -2337,6 +2442,9 @@ $('moreBtn').onclick = () => { const r = $('moreBtn').getBoundingClientRect(); o
 $('leftClose').onclick = () => $('leftCol').classList.add('hidden');
 document.addEventListener('pointerdown', e => { const pop = $('settings'); if (!pop.classList.contains('hidden') && !pop.contains(e.target) && !e.target.closest('#menuLayer, #moreBtn')) pop.classList.add('hidden'); });
 $('addBtn').onclick = () => { const r = $('addBtn').getBoundingClientRect(); openMenu(addMenu(), r.left, r.bottom + 4); };
+$('shareBtn').onclick = () => CLOUD ? shareLinkDialog() : startSharing();
+$('shareBtn').classList.toggle('hidden', !window.PLANNER_LOCAL || !DB);
+$('shareBtn').classList.toggle('on', CLOUD);
 $('undoBtn').onclick = undo; $('redoBtn').onclick = redo; $('themeBtn').onclick = toggleTheme;
 
 // =====================================================================
