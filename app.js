@@ -827,41 +827,126 @@ function buildZone(h, v) {
   h.userData.baseBox = new THREE.Box3(new V3(-w / 2, -d / 2, 0), new V3(w / 2, d / 2, ZONE_H));
 }
 
+// ---------- the venue's own zoning (last year's plan, 新高島) ----------
+// plan metres: u runs east along the corridor from its west end, v runs south from the corridor's north wall
+const planToWorld = (u, v) => new V3(15.05 - v, 43.96 - u, 0);
+const worldToPlan = (x, y) => [43.96 - y, 15.05 - x];
+const VENUE = {
+  keep: [                                                   // never put exhibits here
+    { name: '入口', u: [58.5, 67.5], v: [5.0, 9.6] },
+    { name: '受付', u: [66.5, 81.5], v: [6.0, 9.6] },
+    { name: '倉庫', u: [101.3, 140], v: [-5, 30] },
+  ],
+  avoid: [                                                  // only when nothing else is left
+    { name: 'カフェ', u: [63, 74.5], v: [-1, 6.6] },
+    { name: 'キッズ', u: [58.5, 63.2], v: [-1, 4.6] },
+  ],
+  aisleW: 1.8,                                              // kept clear for walking
+  aisles: [
+    { name: '導線（通路）', pts: [[60.5, 7.6], [57, 5.5], [1.5, 5.5]] },
+    { name: '導線（ギャラリー）', pts: [[60.5, 7.6], [66, 5.6], [83, 5.6], [86.5, 9], [97.5, 9]] },
+    { name: '導線（ギャラリー奥）', pts: [[86.5, 9], [86.5, 16.8]] },
+  ],
+};
+function venueCellFlags(x, y) {
+  const [u, v] = worldToPlan(x, y), inR = r => u >= r.u[0] && u <= r.u[1] && v >= r.v[0] && v <= r.v[1];
+  if (VENUE.keep.some(inR)) return 2;
+  for (const a of VENUE.aisles) for (let i = 1; i < a.pts.length; i++) {
+    const [au, av] = a.pts[i - 1], [bu, bv] = a.pts[i], du = bu - au, dv = bv - av, L2 = du * du + dv * dv;
+    const t = Math.max(0, Math.min(1, ((u - au) * du + (v - av) * dv) / L2));
+    if (Math.hypot(u - au - du * t, v - av - dv * t) < VENUE.aisleW / 2) return 2;
+  }
+  return VENUE.avoid.some(inR) ? 1 : 0;
+}
+// the walking routes as 導線 objects, laid (or re-laid) along the kept-clear aisles so they show and people can walk them
+function venueRouteOps() {
+  const have = new Map(Object.entries(store.objects).filter(([, v]) => v.venue).map(([id, v]) => [v.venue, [id, v]])), ops = [];
+  for (const a of VENUE.aisles) {
+    const w = a.pts.map(([u, v]) => planToWorld(u, v)), o = w[0], z = supportZ(o.x, o.y, 1, null, true) ?? 0.09;
+    const shape = { loc: [o.x, o.y, z], rot: [0, 0, 0], points: w.map(p => [p.x - o.x, p.y - o.y]) };
+    const [id, old] = have.get(a.name) || ['venue-' + rid(), null];
+    ops.push({ c: 'objects', id, v: old ? { ...old, ...shape } : newEntity({ type: 'route', venue: a.name, name: a.name, ...shape,
+      width: 1.2, color: '#5b5bd6', opacity: 0.3, speed: 1.0, people: 6, interval: 3 }) });
+  }
+  return ops;
+}
+
 // ---------- finding free floor ----------
 // a grid over the floor: a cell is usable when looking straight down from 2.2 m the first thing hit is the floor itself
 const GRID = 0.25;
 let floorGrid = null;
+// the visible space merged into one mesh with one BVH (one test per ray instead of a thousand), floor triangles remembered
+function mergedSpace() {
+  const chunks = [], floorTris = []; let tri = 0, len = 0;
+  spaceRoot.updateMatrixWorld(true);
+  for (const h of spaceHolders.values()) {
+    if (!h.visible) continue;
+    const floor = h.userData.role === 'floor';
+    h.traverse(o => {
+      if (!o.isMesh) return;
+      const src = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry;
+      const pos = new THREE.BufferAttribute(new Float32Array(src.attributes.position.array), 3).applyMatrix4(o.matrixWorld);
+      const n = pos.count / 3; if (floor) floorTris.push([tri, tri + n]); tri += n;
+      chunks.push(pos.array); len += pos.array.length;
+    });
+  }
+  const all = new Float32Array(len); let off = 0; for (const c of chunks) { all.set(c, off); off += c.length; }
+  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(all, 3)); geo.computeBoundsTree();
+  const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+  mesh.userData.isFloor = f => floorTris.some(([a, b]) => f >= a && f < b);
+  return mesh;
+}
 function getFloorGrid() {
   if (floorGrid) return floorGrid;
   const fl = [...spaceHolders.values()].find(h => h.userData.role === 'floor' && h.visible); if (!fl) return null;
   const b = worldBox(fl), nx = Math.ceil((b.max.x - b.min.x) / GRID), ny = Math.ceil((b.max.y - b.min.y) / GRID);
   const z = new Float32Array(nx * ny).fill(NaN), rc = new THREE.Raycaster(), o = new V3(), down = new V3(0, 0, -1), up = new V3(0, 0, 1);
+  const m = mergedSpace(), hits = [];
   rc.firstHitOnly = true;
   for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-    rc.set(o.set(b.min.x + (i + 0.5) * GRID, b.min.y + (j + 0.5) * GRID, 2.2), down);
-    const hit = rc.intersectObject(spaceRoot, true).find(x => x.object.isMesh && visibleChain(holderFromObject(x.object)));
-    if (!hit || holderFromObject(hit.object).userData.role !== 'floor') continue;
+    rc.set(o.set(b.min.x + (i + 0.5) * GRID, b.min.y + (j + 0.5) * GRID, 2.2), down); rc.far = Infinity;
+    hits.length = 0; m.raycast(rc, hits); const hit = hits[0];
+    if (!hit || !m.userData.isFloor(Math.floor(hit.face.a / 3))) continue;   // the BVH reorders faces; vertices stay put
     // and looking up from the floor nothing is in the way (walls without a bottom face let the downward look through)
     rc.set(o.setZ(hit.point.z + 0.05), up); rc.far = 2.1;
-    const over = rc.intersectObject(spaceRoot, true).some(x => x.object.isMesh && visibleChain(holderFromObject(x.object)));
-    rc.far = Infinity;
-    if (!over) z[j * nx + i] = hit.point.z;
+    hits.length = 0; m.raycast(rc, hits);
+    if (!hits.length) z[j * nx + i] = hit.point.z;
+  }
+  m.geometry.disposeBoundsTree(); m.geometry.dispose();
+  // small islands of blocked floor are pillars: an exhibit area may wrap around one, so they count as floor
+  const seen = new Uint8Array(nx * ny);
+  for (let k0 = 0; k0 < z.length; k0++) {
+    if (seen[k0] || !isNaN(z[k0])) continue;
+    const comp = [k0]; seen[k0] = 1; let border = false;
+    for (let n = 0; n < comp.length; n++) {
+      const k = comp[n], i = k % nx, j = (k / nx) | 0;
+      if (i === 0 || j === 0 || i === nx - 1 || j === ny - 1) border = true;
+      for (const [ii, jj] of [[i + 1, j], [i - 1, j], [i, j + 1], [i, j - 1]]) {
+        if (ii < 0 || jj < 0 || ii >= nx || jj >= ny) continue;
+        const kk = jj * nx + ii; if (!seen[kk] && isNaN(z[kk])) { seen[kk] = 1; comp.push(kk); }
+      }
+    }
+    if (border || comp.length > 24) continue;                 // walls, rooms, outside: still blocked
+    const h = comp.map(k => [k - 1, k + 1, k - nx, k + nx].map(q => z[q]).find(v => v !== undefined && !isNaN(v))).find(v => v !== undefined);
+    if (h !== undefined) for (const k of comp) z[k] = h;     // ≤ 1.5 m² ringed by floor: a pillar
   }
   return floorGrid = { x0: b.min.x, y0: b.min.y, nx, ny, z };
 }
 // blocked cells (no floor, or something already standing there) as a summed-area table, so any rectangle tests in O(1)
-function blockedTable(g, skip) {
+function blockedTable(g, skip, allowAvoid = false) {
   const blocked = new Uint8Array(g.nx * g.ny);
-  for (let k = 0; k < blocked.length; k++) blocked[k] = isNaN(g.z[k]) ? 1 : 0;
+  if (!g.venue) { g.venue = new Uint8Array(g.nx * g.ny); for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) g.venue[j * g.nx + i] = venueCellFlags(g.x0 + (i + 0.5) * GRID, g.y0 + (j + 0.5) * GRID); }
+  for (let k = 0; k < blocked.length; k++) blocked[k] = isNaN(g.z[k]) || g.venue[k] === 2 || (g.venue[k] === 1 && !allowAvoid) ? 1 : 0;
   const mark = (b, pad) => {
     const i0 = Math.max(0, Math.floor((b.min.x - pad - g.x0) / GRID)), i1 = Math.min(g.nx - 1, Math.floor((b.max.x + pad - g.x0) / GRID));
     const j0 = Math.max(0, Math.floor((b.min.y - pad - g.y0) / GRID)), j1 = Math.min(g.ny - 1, Math.floor((b.max.y + pad - g.y0) / GRID));
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) blocked[j * g.nx + i] = 1;
   };
   for (const [id, h] of userHolders) { const v = store.objects[id]; if (!h.visible || skip?.has(id) || isPoly(v) || v?.type === 'image') continue; mark(worldBox(h), 0); }
+  const marks = [];
   const sat = new Uint32Array((g.nx + 1) * (g.ny + 1)), W = g.nx + 1;
   for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) sat[(j + 1) * W + i + 1] = blocked[j * g.nx + i] + sat[j * W + i + 1] + sat[(j + 1) * W + i] - sat[j * W + i];
-  return { sat, W, mark: (b, pad) => { mark(b, pad); for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) sat[(j + 1) * W + i + 1] = blocked[j * g.nx + i] + sat[j * W + i + 1] + sat[(j + 1) * W + i] - sat[j * W + i]; } };
+  return { sat, W, marks, mark: (b, pad) => { marks.push([b, pad]); mark(b, pad); for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) sat[(j + 1) * W + i + 1] = blocked[j * g.nx + i] + sat[j * W + i + 1] + sat[(j + 1) * W + i] - sat[j * W + i]; } };
 }
 // nearest spot to `near` where a w×d footprint (plus an aisle margin) fits; tries both orientations
 function findSpot(g, T, w, d, near, margin = 0.3) {
@@ -895,39 +980,60 @@ function placeZone(rid) {
   const r = store.roster[rid]; if (!r) return;
   const have = zoneOf(rid); if (have) { setSelection(['objects:' + have], 'objects:' + have); frameSelected(); return; }
   const g = getFloorGrid(); if (!g) return toast('展示空間を読み込み中です');
-  const spot = findSpot(g, blockedTable(g), r.w / 1000, r.d / 1000, viewFloorPoint());
+  const near = viewFloorPoint();
+  const spot = findSpot(g, blockedTable(g), r.w / 1000, r.d / 1000, near) || findSpot(g, blockedTable(g, null, true), r.w / 1000, r.d / 1000, near);
   if (!spot) return toast('空いている床が見つかりません。ほかの配置を動かしてから試してください', 3500);
   const id = rid + '-z';
   commit([{ c: 'objects', id, v: newEntity({ type: 'zone', rid, name: r.name, loc: [spot.x, spot.y, spot.z], rot: [0, 0, spot.rot], color: null, mount: 'floor' }) }], r.name + 'の展示範囲を置く');
   setSelection(['objects:' + id], 'objects:' + id);
 }
-// lay everyone out by seminar: each seminar grows as one cluster, the next starts where the last ended
+// lay everyone out by seminar: starting at the entrance, each seminar grows as one cluster and the next starts where the
+// last ended; entrance, reception and the walking routes stay clear, and the cafe / kids corner is used only as a last resort
 async function autoArrange() {
   const ids = Object.keys(store.roster).sort((a, b) => (store.roster[a].order ?? 0) - (store.roster[b].order ?? 0)); if (!ids.length) return;
-  if (!await askConfirm(`名簿の${ids.length}人分の展示範囲を、ゼミごとにまとめて空いている床へ並べます。すでに置いた範囲も並べ直します。（元に戻す で戻せます）`, 'おまかせで並べる')) return;
+  if (!await askConfirm(`名簿の${ids.length}人分を、ゼミごとにまとめて並べます。入口・受付・通路（導線）はあけて、カフェとキッズのあたりはなるべく使いません。すでに置いた範囲も並べ直します。（元に戻す で戻せます）`, 'おまかせで並べる')) return;
   const g = getFloorGrid(); if (!g) return toast('展示空間を読み込み中です');
   toast('並べています…', 20000);
   await new Promise(r => setTimeout(r, 30));
   const zoneIds = new Set(Object.entries(store.objects).filter(([, v]) => v.type === 'zone').map(([id]) => id));
-  const T = blockedTable(g, zoneIds), ops = [], skipped = [];
+  const T = blockedTable(g, zoneIds), ops = [], late = [], skipped = [];
+  const put = (rid, spot) => {
+    const r = store.roster[rid], hw = (spot.rot ? r.d : r.w) / 2000, hd = (spot.rot ? r.w : r.d) / 2000;
+    T.mark(new THREE.Box3(new V3(spot.x - hw, spot.y - hd, 0), new V3(spot.x + hw, spot.y + hd, 1)), 0.15);
+    const id = zoneOf(rid) || rid + '-z', old = store.objects[id];
+    ops.push({ c: 'objects', id, v: { ...(old || newEntity({ type: 'zone', rid, name: r.name, color: null, mount: 'floor' })), loc: [spot.x, spot.y, spot.z], rot: [0, 0, spot.rot] } });
+  };
   const bySem = new Map(); for (const rid of ids) { const z = store.roster[rid].zemi; if (!bySem.has(z)) bySem.set(z, []); bySem.get(z).push(rid); }
-  let near = viewFloorPoint();
-  for (const [, members] of bySem) {
+  // seminars with pieces too deep for the corridor's side strips go first, into the gallery; the rest start at the entrance
+  const deep = m => m.some(rid => Math.min(store.roster[rid].w, store.roster[rid].d) > 3600);
+  const order = [...bySem].sort((a, b) => deep(b[1]) - deep(a[1]));
+  let near = planToWorld(60.5, 7.6);   // the entrance
+  for (const [, members] of order) {
+    const start = deep(members) ? planToWorld(93, 12) : near;
     members.sort((a, b) => store.roster[b].w * store.roster[b].d - store.roster[a].w * store.roster[a].d);   // big ones first pack better
     const placed = [];
     for (const rid of members) {
-      const r = store.roster[rid], spot = findSpot(g, T, r.w / 1000, r.d / 1000, placed.length ? placed.reduce((a, p) => a.add(p), new V3()).divideScalar(placed.length) : near, 0.25);
-      if (!spot) { skipped.push(r.name); continue; }
-      const hw = (spot.rot ? r.d : r.w) / 2000, hd = (spot.rot ? r.w : r.d) / 2000;
-      T.mark(new THREE.Box3(new V3(spot.x - hw, spot.y - hd, 0), new V3(spot.x + hw, spot.y + hd, 1)), 0.25);
-      placed.push(new V3(spot.x, spot.y, 0));
-      const id = zoneOf(rid) || rid + '-z', old = store.objects[id];
-      ops.push({ c: 'objects', id, v: { ...(old || newEntity({ type: 'zone', rid, name: r.name, color: null, mount: 'floor' })), loc: [spot.x, spot.y, spot.z], rot: [0, 0, spot.rot] } });
+      const r = store.roster[rid], c = placed.length ? placed.reduce((a, p) => a.add(p), new V3()).divideScalar(placed.length) : start;
+      const spot = findSpot(g, T, r.w / 1000, r.d / 1000, c, 0.15);
+      if (!spot) { late.push([rid, c]); continue; }
+      put(rid, spot); placed.push(new V3(spot.x, spot.y, 0));
     }
-    if (placed.length) near = placed[placed.length - 1];
+    if (placed.length && !deep(members)) near = placed[placed.length - 1];
   }
-  if (ops.length) commit(ops, 'おまかせ配置');
-  toast(skipped.length ? `置ききれなかった人：${skipped.join('、')}` : `${ops.length}人分を並べました`, skipped.length ? 6000 : 2500);
+  // whoever did not fit may use the cafe / kids corner
+  if (late.length) {
+    const T2 = blockedTable(g, zoneIds, true); for (const [b, pad] of T.marks) T2.mark(b, pad);
+    Object.assign(T, T2);
+    for (const [rid, c] of late) {
+      const r = store.roster[rid], spot = findSpot(g, T, r.w / 1000, r.d / 1000, c, 0.15);
+      if (spot) put(rid, spot);
+      else { skipped.push(r.name); const old = zoneOf(rid); if (old) ops.push({ c: 'objects', id: old, v: null }); }   // no stale copy left overlapping others
+    }
+  }
+  const routes = venueRouteOps();
+  if (ops.length || routes.length) commit([...ops, ...routes], 'おまかせ配置');
+  const cafe = late.length - skipped.length;
+  toast((skipped.length ? `置ききれなかった人（3D空間から外しました）：${skipped.join('、')}` : `${ops.length}人分を並べました`) + (cafe ? `（${cafe}人はカフェ・キッズ付近）` : ''), skipped.length || cafe ? 6000 : 2500);
   frameAll();
 }
 async function clearZones() {
