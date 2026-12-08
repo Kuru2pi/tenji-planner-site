@@ -1260,10 +1260,25 @@ function displayName(k) {
   if (c === 'objects') return store.objects[id]?.name || '';
   const h = spaceHolders.get(id); return id + (h?.userData.role ? `（${ROLE_LABEL[h.userData.role]}）` : '');
 }
-function setSelection(keys, active, mode = 'set') {
+// Groups: objects that carry the same `group` id are selected, moved, copied and deleted as one.
+const groupOf = k => { const [c, id] = splitKey(k); return c === 'objects' ? store.objects[id]?.group || null : null; };
+const groupIds = g => g ? Object.entries(store.objects).filter(([, v]) => v.group === g).map(([id]) => id) : [];
+function withGroups(keys) {
+  const gs = new Set(keys.map(groupOf).filter(Boolean)); if (!gs.size) return keys;
+  const out = new Set(keys);
+  for (const [id, v] of Object.entries(store.objects)) if (v.group && gs.has(v.group)) out.add('objects:' + id);
+  return [...out];
+}
+// solo: pick just these keys even if they belong to a group (double-click a member to adjust it on its own)
+function setSelection(keys, active, mode = 'set', solo = false) {
+  if (!solo) keys = withGroups(keys);
   if (mode === 'set') selected.clear();
-  for (const k of keys) { if (mode === 'remove') selected.delete(k); else selected.add(k); }
-  if (mode === 'toggle') { for (const k of keys) { if (selected.has(k) && activeKey === k) selected.delete(k); else selected.add(k); } }
+  if (mode === 'toggle') {
+    // Shift+click: a selected piece that is not the active one becomes active; the active one (or its group) is dropped
+    const sameAsActive = active !== undefined && activeKey && (active === activeKey || (groupOf(active) && groupOf(active) === groupOf(activeKey)));
+    const drop = keys.length && keys.every(k => selected.has(k)) && (active === undefined || sameAsActive);
+    for (const k of keys) { if (drop) selected.delete(k); else selected.add(k); }
+  } else for (const k of keys) { if (mode === 'remove') selected.delete(k); else selected.add(k); }
   activeKey = active !== undefined ? active : (selected.has(activeKey) ? activeKey : [...selected].pop() || null);
   if (activeKey && !selected.has(activeKey)) activeKey = [...selected].pop() || null;
   if (selRuler && keys.length) { const r = selRuler; selRuler = null; syncRuler(r); }
@@ -1477,13 +1492,47 @@ async function importFiles(files) {
 function duplicateSelected() {
   const keys = editableKeys().filter(k => k.startsWith('objects:')); if (!keys.length) return toast('複製できるのは追加したオブジェクトだけです');
   const ops = [], newKeys = [];
+  // copies of a group form a group of their own; a lone copy taken out of a group stands alone
+  const inGroup = {}; for (const k of keys) { const g = groupOf(k); if (g) inGroup[g] = (inGroup[g] || 0) + 1; }
+  const newGroup = {};
   for (const k of keys) {
     const v = store.objects[splitKey(k)[1]]; const id = rid();
-    ops.push({ c: 'objects', id, v: { ...clone(v), name: nextName(v.name.replace(/\.\d{3}$/, '')), by: prefs.name, created: Date.now() } }); newKeys.push('objects:' + id);
+    const nv = { ...clone(v), name: nextName(v.name.replace(/\.\d{3}$/, '')), by: prefs.name, created: Date.now() };
+    if (v.group && inGroup[v.group] > 1) nv.group = newGroup[v.group] ||= rid(); else delete nv.group;
+    ops.push({ c: 'objects', id, v: nv }); newKeys.push('objects:' + id);
   }
   commit(ops, '複製');
   setSelection(newKeys, 'objects:' + splitKey(newKeys[newKeys.length - 1])[1]);
   startModal('G');
+}
+function groupSelected() {
+  const ids = [...selected].filter(k => k.startsWith('objects:')).map(k => splitKey(k)[1]).filter(id => store.objects[id]);
+  if (ids.length < 2) return toast('2つ以上選んでからグループにします（Shift＋クリックで追加で選べます）', 3200);
+  const g = rid();   // pieces already in other groups join this one
+  commit(ids.map(id => ({ c: 'objects', id, v: { ...store.objects[id], group: g } })), 'グループにする');
+  setSelection(ids.map(id => 'objects:' + id), activeKey);
+  toast(`${ids.length}個をグループにしました。クリック1回でまとめて選べます`, 2600);
+}
+function ungroupSelected() {
+  const gs = new Set([...selected].map(groupOf).filter(Boolean)); if (!gs.size) return toast('グループが選ばれていません');
+  const ops = Object.entries(store.objects).filter(([, v]) => gs.has(v.group)).map(([id, v]) => { const o = { ...v }; delete o.group; return { c: 'objects', id, v: o }; });
+  commit(ops, 'グループ解除'); selectionChanged();
+  toast('グループを解除しました');
+}
+// take one piece out of its group; a group left with a single piece is dissolved
+function removeFromGroup(id) {
+  const v = store.objects[id]; if (!v?.group) return;
+  const rest = groupIds(v.group).filter(x => x !== id), strip = x => { const o = { ...store.objects[x] }; delete o.group; return { c: 'objects', id: x, v: o }; };
+  commit([strip(id), ...(rest.length === 1 ? [strip(rest[0])] : [])], 'グループから外す'); selectionChanged();
+}
+// turn everything selected around the middle of the selection (a group turns as one)
+function rotateSelection(angle) {
+  const keys = editableKeys(); if (!keys.length) return;
+  beginEdit(keys);
+  const box = new THREE.Box3(); for (const k of keys) box.union(worldBox(holderOf(k)));
+  const c = box.getCenter(new V3()), q = new THREE.Quaternion().setFromAxisAngle(AXIS.z, angle);
+  for (const k of keys) { const h = holderOf(k); h.position.sub(c).applyQuaternion(q).add(c); h.quaternion.premultiply(q); h.updateMatrixWorld(true); }
+  endEdit('回転');
 }
 function deleteSelected() {
   const keys = [...selected]; if (!keys.length && !selRuler) return;
@@ -1966,7 +2015,32 @@ function renderSceneTabs() {
 // =====================================================================
 // Floor lines (tape / sign lines) and visitor routes: drawn as polylines on the floor
 // =====================================================================
-const LINE_COLORS = ['#f2c200', '#ffffff', '#3a3936', '#d6453d', '#3e7bfa', '#2fa36b'];
+// tape colours by family, one row each; orange gets two rows (a sweep from red-orange to amber, then tints and deep tones)
+const LINE_PALETTE = [
+  ['#ff4500', '#ff5a00', '#ff6a00', '#ff7a00', '#ff8a00', '#ff9900', '#ffa800', '#ffb700', '#ffc61a'],
+  ['#ffd9b3', '#ffc299', '#ffab73', '#ff9552', '#f97316', '#ea580c', '#c2410c', '#9a3412', '#7c2d12'],
+  ['#f2c200', '#ffd60a', '#ffe566', '#fff3b0', '#d4a800', '#b38600'],
+  ['#d6453d', '#e5484d', '#b42318', '#8b1a10', '#ff6b6b', '#f06292', '#d81b60', '#ff8fab', '#ffc9d6'],
+  ['#8e4ec6', '#6e56cf', '#5b5bd6', '#3e7bfa', '#1d4ed8', '#0b3aa4', '#4fc3f7', '#00a3c4', '#b3e5fc'],
+  ['#2fa36b', '#1b7f4b', '#0f5132', '#7cc36a', '#b7e4c7', '#a3b18a', '#0f9f8f', '#5eead4'],
+  ['#8b5e34', '#c9a77c', '#ffffff', '#d9d9d6', '#9a9894', '#5c5b57', '#3a3936', '#111111'],
+];
+function paletteEl(current, onPick) {
+  const wrap = document.createElement('div'); wrap.className = 'pal';
+  const cur = (current || '').toLowerCase();
+  for (const fam of LINE_PALETTE) {
+    const row = document.createElement('div'); row.className = 'swatches';
+    for (const col of fam) {
+      const b = document.createElement('button'); b.className = 'swatch sm' + (cur === col ? ' on' : ''); b.style.background = col; b.title = col;
+      b.onclick = () => onPick(col); row.appendChild(b);
+    }
+    wrap.appendChild(row);
+  }
+  const custom = document.createElement('input'); custom.type = 'color'; custom.className = 'swatch-custom sm'; custom.title = 'ほかの色を作る';
+  custom.value = /^#[0-9a-f]{6}$/i.test(current || '') ? current : '#ff8a00';
+  custom.onchange = () => onPick(custom.value); wrap.lastChild.appendChild(custom);
+  return wrap;
+}
 function polyLength(pts) { let L = 0; for (let i = 1; i < pts.length; i++) L += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); return L; }
 // zAt(x, y) gives the surface height under a point, so the tape follows floor steps and table tops
 function ribbonGeometry(points, w, zAt = () => 0, lift = 0.003) {
@@ -2055,7 +2129,7 @@ function finishPoly() {
   if (!p || p.pts.length < 2) return;
   const o = p.pts[0], id = rid(), isRoute = p.kind === 'route';
   const v = newEntity({ type: p.kind, name: nextName(isRoute ? '導線' : 'ライン'), loc: [o.x, o.y, p.z], points: p.pts.map(q => [q.x - o.x, q.y - o.y]),
-    width: isRoute ? 0.5 : 0.05, color: isRoute ? '#5b5bd6' : '#f2c200', opacity: isRoute ? 0.35 : 1, speed: 1.0, people: 5, interval: 3 });
+    width: isRoute ? 0.5 : 0.05, color: isRoute ? '#5b5bd6' : prefs.lineColor || '#f2c200', opacity: isRoute ? 0.35 : 1, speed: 1.0, people: 5, interval: 3 });
   commit([{ c: 'objects', id, v }], isRoute ? '導線を描く' : 'ラインを引く');
   setSelection(['objects:' + id], 'objects:' + id);
 }
@@ -2458,6 +2532,14 @@ canvas.addEventListener('pointerup', e => {
     }
   }
 });
+// double-click a piece of a group to work on that piece alone (a plain click picks the whole group again)
+canvas.addEventListener('dblclick', e => {
+  if (tool !== 'select' && tool !== 'move') return;
+  const hit = raycastAll(e, { selectable: true }); if (!hit) return;
+  const k = keyOfHolder(hit.holder); if (groupIds(groupOf(k)).length < 2) return;
+  setSelection([k], k, 'set', true);
+  toast('グループの中の1つを選びました（クリックでグループ全体に戻ります）', 2600);
+});
 // drag-move: slide the selection across the floor plane under the cursor; resting pieces hop onto whatever is under them,
 // hung pieces (posters, monitors) slide along the wall under the cursor
 function startTweak(d) {
@@ -2618,6 +2700,7 @@ window.addEventListener('keydown', e => {
   if (mod && e.code === 'KeyS') { e.preventDefault(); return saveBackup(); }
   if (mod && e.code === 'KeyO') { e.preventDefault(); return $('jsonIn').click(); }
   if (mod && e.code === 'KeyI') { e.preventDefault(); return invertSelection(); }
+  if (mod && e.code === 'KeyG') { e.preventDefault(); return e.shiftKey ? ungroupSelected() : groupSelected(); }
   if (mod) return;
   const k = e.code;
   const numpad = { Numpad1: 'front', Numpad3: 'right', Numpad7: 'top', Digit1: 'front', Digit3: 'right', Digit7: 'top' };
@@ -2715,6 +2798,9 @@ const addMenu = () => [
 const objectMenu = () => [
   { label: '複製', shortcut: 'Shift D', action: duplicateSelected, disabled: !sel() },
   { label: '削除', shortcut: 'X', action: deleteSelected, disabled: !sel() && !selRuler },
+  '-',
+  { label: 'グループにする', shortcut: 'Ctrl G', action: groupSelected, disabled: [...selected].filter(k => k.startsWith('objects:')).length < 2 },
+  { label: 'グループ解除', shortcut: 'Ctrl Shift G', action: ungroupSelected, disabled: ![...selected].some(groupOf) },
   '-',
   { label: '床・台に置く', action: dropToFloor, disabled: !sel() },
   { label: '壁に掛ける', action: () => setMount('wall'), disabled: !sel() },
@@ -2976,6 +3062,7 @@ function renderOutliner(soft) {
     r.style.paddingLeft = (o.depth * 14 + 2) + 'px';
     r.innerHTML = `<span class="tw">${o.tw ?? ''}</span>${o.icon}<span class="nm"></span>`;
     r.querySelector('.nm').textContent = o.name;
+    if (o.grouped) r.insertAdjacentHTML('beforeend', '<span class="gtag" title="グループになっています">G</span>');
     if (o.key && peerSel.has(o.key)) r.insertAdjacentHTML('beforeend', `<span class="dot" style="background:${peerSel.get(o.key)}" title="他の人が選択中"></span>`);
     for (const b of o.buttons || []) {
       const btn = document.createElement('button'); btn.className = 'ib' + (b.off ? ' off' : ''); btn.title = b.title;
@@ -2997,7 +3084,7 @@ function renderOutliner(soft) {
     if (openTree.has('user')) {
       for (const [id, v] of users) {
         if (q && !v.name.toLowerCase().includes(q)) continue;
-        row({ key: 'objects:' + id, depth: 2, icon: ico(v.type === 'box' ? 'box' : v.type === 'image' ? 'image' : 'model', v.type === 'image' ? 'img' : v.type === 'model' ? 'mdl' : ''), name: v.name,
+        row({ key: 'objects:' + id, depth: 2, icon: ico(v.type === 'box' ? 'box' : v.type === 'image' ? 'image' : 'model', v.type === 'image' ? 'img' : v.type === 'model' ? 'mdl' : ''), name: v.name, grouped: groupIds(v.group).length > 1,
           buttons: [{ icon: v.hidden ? 'eyeOff' : 'eye', off: v.hidden, title: '表示／非表示', action: () => setHidden(['objects:' + id], !v.hidden) }] });
       }
       if (!users.length) rows.push(Object.assign(document.createElement('div'), { className: 'note', style: 'padding:4px 34px', textContent: 'Shift+A で追加、またはファイルをドロップ' }));
@@ -3046,18 +3133,58 @@ function renderRight() {
 
 // selection card: only what you need to place a piece — size, position, angle, colour
 const SWATCHES = ['#f2f0ea', '#ffffff', '#9a9894', '#3a3936', '#c9a77c', '#7d8f6a', '#5b5bd6'];
-function renderProps(el) {
-  const [c, id] = splitKey(activeKey), h = holderOf(activeKey), v = c === 'objects' ? store.objects[id] : null;
+// the card's top row: a name (editable when onRename is given), the fold button and the close button
+function cardTitle(el, text, onRename) {
   const title = document.createElement('div'); title.className = 'props-title';
   title.innerHTML = `<input class="tf"><button class="icon-btn fold" title="${prefs.cardMin ? '寸法などを開く' : '小さくたたむ'}">${prefs.cardMin ? '<svg class="i" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg>' : '<svg class="i" viewBox="0 0 16 16"><path d="m4 10 4-4 4 4"/></svg>'}</button><button class="icon-btn" title="選択を解除（Esc）">✕</button>`;
-  const nameIn = title.querySelector('input'); nameIn.value = v ? v.name : displayName(activeKey); nameIn.disabled = !v;
+  const nameIn = title.querySelector('input'); nameIn.value = text; nameIn.disabled = !onRename;
   nameIn.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') nameIn.blur(); };
-  nameIn.onchange = () => { const n = nameIn.value.trim(); if (v && n) commit([{ c, id, v: { ...store.objects[id], name: n } }], '名前を変更'); };
+  nameIn.onchange = () => { const n = nameIn.value.trim(); if (onRename && n) onRename(n); };
   title.querySelector('.fold').onclick = () => { prefs.cardMin = !prefs.cardMin; savePrefs(); renderRight(); };
   title.querySelector('button:last-child').onclick = () => setSelection([], null);
   el.appendChild(title);
   $('rightCol').classList.toggle('min', !!prefs.cardMin);
-  if (prefs.cardMin) return;   // folded: just the name
+  return !prefs.cardMin;   // false when folded: just the name shows
+}
+const cardBtn = (label, fn, cls = '') => { const b = document.createElement('button'); b.className = 'btn ' + cls; b.textContent = label; b.onclick = fn; return b; };
+// several pieces, or one group, selected: what applies to all of them together
+function renderMultiCard(el) {
+  const keys = [...selected], ids = keys.filter(k => k.startsWith('objects:')).map(k => splitKey(k)[1]).filter(id => store.objects[id]);
+  const gs = new Set(ids.map(id => store.objects[id].group || '')), oneGroup = ids.length === keys.length && gs.size === 1 && !gs.has('');
+  if (!cardTitle(el, oneGroup ? `グループ（${keys.length}個）` : `${keys.length}個を選択中`)) return;
+  const g = document.createElement('div'); g.className = 'btns';
+  if (oneGroup) g.append(cardBtn('グループ解除', ungroupSelected));
+  else { g.append(cardBtn('グループにする', groupSelected, 'primary')); if ([...gs].some(Boolean)) g.append(cardBtn('グループ解除', ungroupSelected)); }
+  if (ids.length >= 2) {
+    el.appendChild(prow('まとめ', g));
+    el.appendChild(Object.assign(document.createElement('div'), { className: 'note', textContent: oneGroup
+      ? 'クリック1回でまとめて選べて、一緒に動きます。中の1つだけ直すときは、その物をダブルクリックします。'
+      : 'グループにすると、クリック1回でまとめて選んで動かせます。' }));
+  }
+  const kinds = ids.map(id => store.objects[id]);
+  if (ids.length === keys.length && kinds.every(v => !isPoly(v) && v.type !== 'zone')) {
+    const ms = new Set(kinds.map(mountOf)), seg = document.createElement('div'); seg.className = 'seg mount-seg';
+    for (const [k, label] of [['floor', '床・台に置く'], ['wall', '壁に掛ける'], ['float', '浮かせる']]) { const b = document.createElement('button'); b.textContent = label; b.className = ms.size === 1 && ms.has(k) ? 'on' : ''; b.onclick = () => setMount(k); seg.appendChild(b); }
+    el.appendChild(prow('置き方', seg));
+  }
+  const rot = document.createElement('div'); rot.className = 'stack two';
+  rot.append(cardBtn('↺ 左へ90°', () => rotateSelection(Math.PI / 2)), cardBtn('↻ 右へ90°', () => rotateSelection(-Math.PI / 2)));
+  el.appendChild(prow('回転', rot));
+  const btns = document.createElement('div'); btns.className = 'btns';
+  if (ids.length) btns.append(cardBtn('複製', duplicateSelected));
+  btns.append(cardBtn('削除', deleteSelected, 'danger'));
+  el.appendChild(btns);
+}
+function renderProps(el) {
+  if (selected.size > 1) return renderMultiCard(el);
+  const [c, id] = splitKey(activeKey), h = holderOf(activeKey), v = c === 'objects' ? store.objects[id] : null;
+  if (!cardTitle(el, v ? v.name : displayName(activeKey), v ? n => commit([{ c, id, v: { ...store.objects[id], name: n } }], '名前を変更') : null)) return;
+  if (v && groupIds(v.group).length > 1) {
+    // one piece of a group, picked on its own by double-click
+    const g = document.createElement('div'); g.className = 'btns';
+    g.append(cardBtn('グループ全体を選ぶ', () => setSelection([activeKey], activeKey)), cardBtn('グループから外す', () => removeFromGroup(id)));
+    el.appendChild(prow('まとめ', g));
+  }
 
   if (v && v.type !== 'zone') {
     // how the piece sits: resting on the floor / a table top, hanging on a wall, or floating where it is
@@ -3157,12 +3284,11 @@ function renderPolyCard(el, c, id, v) {
     play.children[1].onclick = () => (sim.follow && running) ? exitFollow() : startSim(id, true);
     el.appendChild(play);
   }
-  const sw = document.createElement('div'); sw.className = 'swatches';
-  for (const col of v.type === 'line' ? LINE_COLORS : ['#5b5bd6', '#d6453d', '#2fa36b', '#f2c200', '#3a3936']) {
-    const b = document.createElement('button'); b.className = 'swatch' + ((v.color || '').toLowerCase() === col ? ' on' : ''); b.style.background = col;
-    b.onclick = () => commit([{ c, id, v: { ...store.objects[id], color: col } }], '色を変更'); sw.appendChild(b);
-  }
-  el.appendChild(prow('色', sw));
+  // the colour picked for a tape line is also used for the next line drawn
+  el.appendChild(prow('色', paletteEl(v.color, col => {
+    if (v.type === 'line') { prefs.lineColor = col; savePrefs(); }
+    commit([{ c, id, v: { ...store.objects[id], color: col } }], '色を変更');
+  })));
   const btns = document.createElement('div'); btns.className = 'btns';
   for (const [label, fn, cls] of [['複製', duplicateSelected, ''], ['削除', () => { if (sim.id === id) stopSim(); deleteSelected(); }, 'danger']]) { const x = document.createElement('button'); x.className = 'btn ' + cls; x.textContent = label; x.onclick = fn; btns.appendChild(x); }
   el.appendChild(btns);

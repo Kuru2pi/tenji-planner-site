@@ -123,6 +123,7 @@ body.plan #navGizmo canvas { display: none; }
 .prow > .pl { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .stack { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
 .stack.two { grid-template-columns: repeat(2, 1fr); }
+.stack .btn { padding: 0 8px; white-space: nowrap; }
 .nf { position: relative; height: 30px; background: var(--field); border: 1px solid transparent; border-radius: var(--radius); display: flex; align-items: center; padding: 0 9px; cursor: ew-resize; font-variant-numeric: tabular-nums; overflow: hidden; gap: 5px; min-width: 0; }
 .nf:hover { border-color: var(--line); background: var(--field-hover); }
 .nf .l { color: var(--dim); font-size: 10px; font-weight: 600; flex: none; }
@@ -143,6 +144,11 @@ body.plan #navGizmo canvas { display: none; }
 .swatches { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .swatch { width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--line); cursor: pointer; padding: 0; }
 .swatch.on { border-color: var(--text); }
+.pal { display: grid; gap: 5px; }
+.pal .swatches { gap: 5px; }
+.swatch.sm { width: 20px; height: 20px; border-width: 1.5px; }
+.swatch.sm.on { outline: 2px solid var(--text); outline-offset: 1.5px; border-color: var(--surface); }
+.swatch-custom.sm { width: 20px; height: 20px; }
 .swatch-custom { width: 24px; height: 24px; border: 0; padding: 0; background: none; border-radius: 50%; overflow: hidden; }
 .chk { display: flex; align-items: center; gap: 7px; min-height: 26px; }
 .chk input { accent-color: var(--accent); margin: 0; }
@@ -166,6 +172,7 @@ select.sf { height: 30px; width: 100%; background: var(--field); color: var(--te
 .orow .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .orow .nm input { width: 100%; height: 24px; }
 .orow .ico { color: var(--muted); display: grid; place-items: center; }
+.orow .gtag { flex: none; font-size: 9.5px; font-weight: 700; line-height: 15px; padding: 0 5px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
 .orow .ico.img { color: #3a9a5b; }
 .orow .ico.mdl { color: #3f74d6; }
 .orow .ib { width: 24px; height: 24px; border: 0; background: none; display: grid; place-items: center; color: var(--muted); border-radius: 6px; flex: none; opacity: .75; }
