@@ -482,7 +482,7 @@ loadSpaceBuffer().then(buf => gltfLoader.parseAsync(buf, '')).then(gltf => {
   }
   applyXray();
   for (const key of spaceHolders.keys()) syncSpace(key);
-  redrapeAll(); seatOutlets();
+  redrapeAll(); seatOutlets(); for (const h of userHolders.values()) fitZoneWires(h);
   $('loading').remove(); frameAll(); refreshPanels(); requestRender();
 }).catch(err => { $('loading').textContent = '展示空間を読み込めませんでした：' + err.message; });
 
@@ -553,6 +553,7 @@ function syncObject(id) {
   }
   h.visible = !v.hidden;
   if (isPoly(v)) drapePoly(h, v);
+  if (v.type === 'zone') fitZoneWires(h);
   h.traverse(o => {
     if (o.userData.tintColorOnly) { o.material.color.set(v.color || '#ffffff'); return; }
     if (!o.isMesh || !o.userData.tint) return;
@@ -796,53 +797,6 @@ function addSample([name, , fields]) {
   setSelection([k], k);
   toast(fields.mount === 'wall' ? 'ドラッグして壁の上に持っていくと壁に貼りつきます' : 'ドラッグで移動。台の上に持っていくと天面に乗ります', 2600);
 }
-// each exhibitor's plan drawing (みんなの展示図) built as plain boxes and cylinders, at the spot it was tried out
-// [name, type, [x, y, z] mm, turn about Z in degrees, [w, d, h] mm, color, mount]
-const EXHIBITS = [
-  ['池田准登', '池田', [
-    ['展示台 W600', 'box', [8892, 16047, 0], 149.6, [600, 600, 900], '#f2f0ea', 'floor'],
-    ['展示台 W1200', 'box', [8151, 16955, 0], 116.9, [1200, 600, 900], '#f2f0ea', 'floor'],
-    ['展示台 W600（中央）', 'box', [7782, 18023, 0], 90.0, [600, 600, 900], '#f2f0ea', 'floor'],
-    ['展示台 W1200', 'box', [8151, 19165, 0], 63.1, [1200, 600, 900], '#f2f0ea', 'floor'],
-    ['展示台 W600', 'box', [8892, 20070, 0], 30.4, [600, 600, 900], '#f2f0ea', 'floor'],
-    ['台座 Φ600', 'cyl', [9364, 18055, 0], 90.0, [600, 600, 85], '#f2f0ea', 'floor'],
-    ['モニター（壁打ち）', 'box', [7418, 18018, 1040], 90.0, [600, 75, 1100], '#3a3936', 'wall'],
-    ['作品', 'box', [8317, 16514, 900], 116.9, [160, 160, 180], '#9a9894', 'floor'],
-    ['作品', 'box', [8232, 16682, 900], 116.9, [160, 160, 180], '#9a9894', 'floor'],
-    ['作品', 'box', [8148, 16849, 900], 116.9, [160, 160, 180], '#9a9894', 'floor'],
-    ['作品', 'box', [8065, 17016, 900], 116.9, [160, 160, 180], '#9a9894', 'floor'],
-    ['作品', 'box', [7980, 17181, 900], 116.9, [160, 160, 180], '#9a9894', 'floor'],
-    ['作品', 'box', [7895, 17349, 900], 116.9, [160, 160, 180], '#9a9894', 'floor'],
-    ['作品', 'box', [7924, 18827, 900], 63.2, [260, 180, 180], '#9a9894', 'floor'],
-    ['作品', 'box', [8146, 19110, 900], 63.2, [260, 180, 180], '#9a9894', 'floor'],
-    ['作品', 'box', [8215, 19472, 900], 63.2, [260, 180, 180], '#9a9894', 'floor'],
-    ['モニターの台', 'box', [8805, 15899, 900], 149.7, [80, 80, 125], '#9a9894', 'floor'],
-    ['小さいモニター', 'box', [8805, 15899, 1025], 149.7, [420, 70, 384], '#3a3936', 'floor'],
-    ['天吊りパネル W900', 'box', [8700, 15709, 1480], 149.7, [900, 30, 620], '#ffffff', 'float'],
-    ['ワイヤー', 'box', [9054, 15502, 2100], 149.7, [4, 4, 2500], '#3a3936', 'float'],
-    ['ワイヤー', 'box', [8346, 15915, 2100], 149.7, [4, 4, 2500], '#3a3936', 'float'],
-    ['天吊りパネル W1200', 'box', [7759, 16772, 1050], 116.8, [1200, 30, 1050], '#ffffff', 'float'],
-    ['ワイヤー', 'box', [8011, 16272, 2100], 116.8, [4, 4, 2500], '#3a3936', 'float'],
-    ['ワイヤー', 'box', [7506, 17272, 2100], 116.8, [4, 4, 2500], '#3a3936', 'float'],
-    ['天吊りパネル W1200', 'box', [7728, 19352, 1050], 62.2, [1200, 30, 1050], '#ffffff', 'float'],
-    ['ワイヤー', 'box', [7467, 18856, 2100], 62.2, [4, 4, 2500], '#3a3936', 'float'],
-    ['ワイヤー', 'box', [7990, 19847, 2100], 62.2, [4, 4, 2500], '#3a3936', 'float'],
-    ['天吊りパネル W900', 'box', [8700, 20410, 1050], 30.4, [900, 30, 1050], '#ffffff', 'float'],
-    ['ワイヤー', 'box', [8346, 20202, 2100], 30.4, [4, 4, 2500], '#3a3936', 'float'],
-    ['ワイヤー', 'box', [9053, 20617, 2100], 30.4, [4, 4, 2500], '#3a3936', 'float'],
-  ]],
-];
-function addExhibit([who, short, rows]) {
-  const g = rid(), ops = [];
-  for (const [name, type, loc, rz, size, color, mount] of rows) {
-    ops.push({ c: 'objects', id: rid(), v: { type, name: short + '｜' + name, loc: loc.map(a => a / 1000), rot: [0, 0, rz * DEG], scale: size.map(a => a / 1000),
-      color, opacity: 1, hidden: false, by: prefs.name || 'ゲスト', created: Date.now(), mount, group: g } });
-  }
-  if (walk) exitWalk(); if (planMode) setPlanMode(false); if (ceilMode) setCeilMode(false);
-  commit(ops, who + 'の展示を追加');
-  setSelection(ops.map(o => 'objects:' + o.id), 'objects:' + ops[0].id); frameSelected();
-  toast(who + 'の展示（展示図から作った試作）を置きました。クリック1回でまとめて選べます', 3200);
-}
 // fold a follow-up placement of a just-created object into that creation's undo step
 function amendLast(k) {
   const o = entityOpFromHolder(k); if (!o) return;
@@ -858,6 +812,68 @@ const DEFAULT_ROSTER = [{"name":"小黒 菫","zemi":"高見ゼミ","order":0,"w"
 const ZEMI_COLORS = { '高見ゼミ': '#e5484d', '清水ゼミ': '#3e7bfa', '植村ゼミ': '#2fa36b', '矢野ゼミ': '#e59400', '三沢ゼミ': '#8e4ec6', '楠ゼミ': '#0f9f8f' };
 const zemiColor = z => ZEMI_COLORS[z] || '#6f6e77';
 const ZONE_H = 2.4;   // height of the visitor space shown
+// exhibits built from each person's plan drawing (みんなの展示図) as plain boxes and cylinders; they stand in that person's
+// zone in place of the single box. Positions are from the middle of the wall the exhibit backs onto, which is the zone's
+// back edge (-y, where the boxes of the roster are pushed): [name, type, [x, out from the wall, z] mm, turn in degrees,
+// [w, d, h] mm, color]. Wires run from the hanging panels up to whatever is overhead.
+const ZONE_MODELS = {
+  '池田 准登': [
+    ['展示台 W600', 'box', [2013, 1512, 0], -120.4, [600, 600, 900], '#f2f0ea'],
+    ['展示台 W1200', 'box', [1105, 771, 0], -153.1, [1200, 600, 900], '#f2f0ea'],
+    ['展示台 W600（中央）', 'box', [37, 402, 0], -180.0, [600, 600, 900], '#f2f0ea'],
+    ['展示台 W1200', 'box', [-1105, 771, 0], 153.1, [1200, 600, 900], '#f2f0ea'],
+    ['展示台 W600', 'box', [-2010, 1512, 0], 120.4, [600, 600, 900], '#f2f0ea'],
+    ['台座 Φ600', 'cyl', [5, 1984, 0], -180.0, [600, 600, 85], '#f2f0ea'],
+    ['モニター（壁打ち）', 'box', [42, 38, 1040], -180.0, [600, 75, 1100], '#3a3936'],
+    ['作品', 'box', [1546, 937, 900], -153.1, [160, 160, 180], '#9a9894'],
+    ['作品', 'box', [1378, 852, 900], -153.1, [160, 160, 180], '#9a9894'],
+    ['作品', 'box', [1211, 768, 900], -153.1, [160, 160, 180], '#9a9894'],
+    ['作品', 'box', [1044, 685, 900], -153.1, [160, 160, 180], '#9a9894'],
+    ['作品', 'box', [879, 600, 900], -153.1, [160, 160, 180], '#9a9894'],
+    ['作品', 'box', [711, 515, 900], -153.1, [160, 160, 180], '#9a9894'],
+    ['作品', 'box', [-767, 544, 900], 153.2, [260, 180, 180], '#9a9894'],
+    ['作品', 'box', [-1050, 766, 900], 153.2, [260, 180, 180], '#9a9894'],
+    ['作品', 'box', [-1412, 835, 900], 153.2, [260, 180, 180], '#9a9894'],
+    ['モニターの台', 'box', [2161, 1425, 900], -120.3, [80, 80, 125], '#9a9894'],
+    ['小さいモニター', 'box', [2161, 1425, 1025], -120.3, [420, 70, 384], '#3a3936'],
+    ['天吊りパネル W900', 'box', [2351, 1320, 1480], -120.3, [900, 30, 620], '#ffffff'],
+    ['ワイヤー', 'wire', [2558, 1674, 2100], -120.3, [4, 4, 0], '#3a3936'],
+    ['ワイヤー', 'wire', [2145, 966, 2100], -120.3, [4, 4, 0], '#3a3936'],
+    ['天吊りパネル W1200', 'box', [1288, 379, 1050], -153.2, [1200, 30, 1050], '#ffffff'],
+    ['ワイヤー', 'wire', [1788, 631, 2100], -153.2, [4, 4, 0], '#3a3936'],
+    ['ワイヤー', 'wire', [788, 126, 2100], -153.2, [4, 4, 0], '#3a3936'],
+    ['天吊りパネル W1200', 'box', [-1292, 348, 1050], 152.2, [1200, 30, 1050], '#ffffff'],
+    ['ワイヤー', 'wire', [-796, 87, 2100], 152.2, [4, 4, 0], '#3a3936'],
+    ['ワイヤー', 'wire', [-1787, 610, 2100], 152.2, [4, 4, 0], '#3a3936'],
+    ['天吊りパネル W900', 'box', [-2350, 1320, 1050], 120.4, [900, 30, 1050], '#ffffff'],
+    ['ワイヤー', 'wire', [-2142, 966, 2100], 120.4, [4, 4, 0], '#3a3936'],
+    ['ワイヤー', 'wire', [-2557, 1673, 2100], 120.4, [4, 4, 0], '#3a3936'],
+  ],
+};
+const zoneModelMats = new Map();
+const zoneModelMat = col => { if (!zoneModelMats.has(col)) zoneModelMats.set(col, new THREE.MeshStandardMaterial({ color: col, roughness: 0.7 })); return zoneModelMats.get(col); };
+const zoneEdgeMat = new THREE.LineBasicMaterial({ color: 0x1a1a1a });
+function buildZoneModel(h, rows, d) {
+  h.userData.wires = [];
+  for (const [, type, [x, y, z], rz, [sw, sd, sh], col] of rows) {
+    const m = new THREE.Mesh(type === 'cyl' ? cylGeo : boxGeo, zoneModelMat(col));
+    m.position.set(x / 1000, -d / 2 + y / 1000, z / 1000); m.rotation.z = rz * DEG; m.scale.set(sw / 1000, sd / 1000, type === 'wire' ? 1 : sh / 1000);
+    if (type === 'wire') h.userData.wires.push(m);
+    else { const e = new THREE.LineSegments(type === 'cyl' ? cylEdges : boxEdges, zoneEdgeMat); e.raycast = () => {}; m.add(e); }
+    h.add(m);
+  }
+}
+// hanging wires reach up to the ceiling, rail or duct right above them wherever the zone stands
+const upRay = new THREE.Raycaster();
+function fitZoneWires(h) {
+  if (!h.userData.wires?.length) return;
+  h.updateMatrixWorld(true);
+  for (const m of h.userData.wires) {
+    upRay.set(new V3().setFromMatrixPosition(m.matrixWorld), AXIS.z); upRay.far = 10;
+    const hit = upRay.intersectObject(spaceRoot, true).find(x => x.object.isMesh && visibleChain(x.object));
+    m.scale.z = hit ? hit.distance : 0.3;
+  }
+}
 function zoneEdges(w, d, z0, z1, mat) {
   const pts = [], c = [[-w / 2, -d / 2], [w / 2, -d / 2], [w / 2, d / 2], [-w / 2, d / 2]];
   for (const z of [z0, z1]) for (let i = 0; i < 4; i++) pts.push(new V3(...c[i], z), new V3(...c[(i + 1) % 4], z));
@@ -876,7 +892,8 @@ function buildZone(h, v) {
   vol.raycast = () => {};
   plate.userData.own = vol.userData.own = true;
   h.add(plate, vol, zoneEdges(w, d, 0.008, ZONE_H, new THREE.LineDashedMaterial({ color: col, dashSize: 0.12, gapSize: 0.08, transparent: true, opacity: 0.9 })));
-  if (r.item) {
+  if (ZONE_MODELS[r.name]) buildZoneModel(h, ZONE_MODELS[r.name], d);
+  else if (r.item) {
     const [iw, id, ih, dx, dy] = r.item.map(x => x / 1000);
     const box = new THREE.Mesh(new THREE.BoxGeometry(Math.max(0.02, iw), Math.max(0.02, id), Math.max(0.02, ih)).translate(dx, dy, ih / 2),
       new THREE.MeshStandardMaterial({ color: col.clone().multiplyScalar(0.75), transparent: true, opacity: 0.55, depthWrite: false, roughness: 0.8 }));
@@ -3122,9 +3139,6 @@ const addMenu = () => [
   '-',
   { head: 'サンプル' },
   ...SAMPLES.map(sm => ({ label: sm[0], shortcut: sm[1], action: () => addSample(sm) })),
-  '-',
-  { head: 'みんなの展示（展示図から試作）' },
-  ...EXHIBITS.map(ex => ({ label: ex[0], action: () => addExhibit(ex) })),
 ];
 const objectMenu = () => [
   { label: '複製', shortcut: 'Shift D', action: duplicateSelected, disabled: !sel() },
@@ -3581,7 +3595,8 @@ function renderZoneCard(el, c, id, v, h) {
     el.appendChild(prow('空間', f('幅', () => store.roster[v.rid]?.w, n => save({ w: Math.round(n) }, '空間の寸法を変更')), f('奥行', () => store.roster[v.rid]?.d, n => save({ d: Math.round(n) }, '空間の寸法を変更'))));
     const item = k => store.roster[v.rid]?.item?.[k];
     const setItem = (k, n) => { const cur = store.roster[v.rid]; const a = [...(cur.item || [Math.min(cur.w, 1200), Math.min(cur.d, 600), 900, 0, 0])]; a[k] = Math.round(n); save({ item: a }, 'ものの寸法を変更'); };
-    el.appendChild(prow('もの', f('幅', () => item(0), n => setItem(0, n)), f('奥行', () => item(1), n => setItem(1, n)), f('高さ', () => item(2), n => setItem(2, n))));
+    if (ZONE_MODELS[r.name]) el.appendChild(prow('もの', Object.assign(document.createElement('div'), { className: 'note', textContent: '展示図から作った立体を置いています' })));
+    else el.appendChild(prow('もの', f('幅', () => item(0), n => setItem(0, n)), f('奥行', () => item(1), n => setItem(1, n)), f('高さ', () => item(2), n => setItem(2, n))));
   }
   const loc = (i, label) => xformField(label, hh => hh.position.getComponent(i) * 1000, (hh, val) => hh.position.setComponent(i, val / 1000), { step: 5 });
   el.appendChild(prow('位置', loc(0, 'X'), loc(1, 'Y')));
