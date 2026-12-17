@@ -512,6 +512,8 @@ function syncSpace(key) {
 const userHolders = new Map();
 const boxGeo = new THREE.BoxGeometry(1, 1, 1).translate(0, 0, 0.5);
 const boxEdges = new THREE.EdgesGeometry(boxGeo);
+const cylGeo = new THREE.CylinderGeometry(0.5, 0.5, 1, 40).rotateX(Math.PI / 2).translate(0, 0, 0.5);   // a round box: stands on its base like boxGeo
+const cylEdges = new THREE.EdgesGeometry(cylGeo, 30);
 const assetCache = new Map();     // asset id -> Promise<template Object3D | {texture,w,h}>
 
 function syncEntity(c, id) {
@@ -562,6 +564,10 @@ function buildShape(h, v) {
   if (v.type === 'box') {
     const mesh = new THREE.Mesh(boxGeo, new THREE.MeshStandardMaterial({ roughness: 0.7 })); mesh.userData.tint = true;
     const edges = new THREE.LineSegments(boxEdges, new THREE.LineBasicMaterial({ color: 0x1a1a1a })); edges.raycast = () => {};
+    h.add(mesh, edges);
+  } else if (v.type === 'cyl') {   // sized by scale like a box: diameter x, diameter y, height
+    const mesh = new THREE.Mesh(cylGeo, new THREE.MeshStandardMaterial({ roughness: 0.7 })); mesh.userData.tint = true;
+    const edges = new THREE.LineSegments(cylEdges, new THREE.LineBasicMaterial({ color: 0x1a1a1a })); edges.raycast = () => {};
     h.add(mesh, edges);
   } else if (v.type === 'image') {
     const aspect = (v.asset.h || 1) / (v.asset.w || 1);
@@ -788,6 +794,53 @@ function addSample([name, , fields]) {
   amendLast(k);
   setSelection([k], k);
   toast(fields.mount === 'wall' ? 'ドラッグして壁の上に持っていくと壁に貼りつきます' : 'ドラッグで移動。台の上に持っていくと天面に乗ります', 2600);
+}
+// each exhibitor's plan drawing (みんなの展示図) built as plain boxes and cylinders, at the spot it was tried out
+// [name, type, [x, y, z] mm, turn about Z in degrees, [w, d, h] mm, color, mount]
+const EXHIBITS = [
+  ['池田准登', '池田', [
+    ['展示台 W600', 'box', [8892, 16047, 0], 149.6, [600, 600, 900], '#f2f0ea', 'floor'],
+    ['展示台 W1200', 'box', [8151, 16955, 0], 116.9, [1200, 600, 900], '#f2f0ea', 'floor'],
+    ['展示台 W600（中央）', 'box', [7782, 18023, 0], 90.0, [600, 600, 900], '#f2f0ea', 'floor'],
+    ['展示台 W1200', 'box', [8151, 19165, 0], 63.1, [1200, 600, 900], '#f2f0ea', 'floor'],
+    ['展示台 W600', 'box', [8892, 20070, 0], 30.4, [600, 600, 900], '#f2f0ea', 'floor'],
+    ['台座 Φ600', 'cyl', [9364, 18055, 0], 90.0, [600, 600, 85], '#f2f0ea', 'floor'],
+    ['モニター（壁打ち）', 'box', [7418, 18018, 1040], 90.0, [600, 75, 1100], '#3a3936', 'wall'],
+    ['作品', 'box', [8317, 16514, 900], 116.9, [160, 160, 180], '#9a9894', 'floor'],
+    ['作品', 'box', [8232, 16682, 900], 116.9, [160, 160, 180], '#9a9894', 'floor'],
+    ['作品', 'box', [8148, 16849, 900], 116.9, [160, 160, 180], '#9a9894', 'floor'],
+    ['作品', 'box', [8065, 17016, 900], 116.9, [160, 160, 180], '#9a9894', 'floor'],
+    ['作品', 'box', [7980, 17181, 900], 116.9, [160, 160, 180], '#9a9894', 'floor'],
+    ['作品', 'box', [7895, 17349, 900], 116.9, [160, 160, 180], '#9a9894', 'floor'],
+    ['作品', 'box', [7924, 18827, 900], 63.2, [260, 180, 180], '#9a9894', 'floor'],
+    ['作品', 'box', [8146, 19110, 900], 63.2, [260, 180, 180], '#9a9894', 'floor'],
+    ['作品', 'box', [8215, 19472, 900], 63.2, [260, 180, 180], '#9a9894', 'floor'],
+    ['モニターの台', 'box', [8805, 15899, 900], 149.7, [80, 80, 125], '#9a9894', 'floor'],
+    ['小さいモニター', 'box', [8805, 15899, 1025], 149.7, [420, 70, 384], '#3a3936', 'floor'],
+    ['天吊りパネル W900', 'box', [8700, 15709, 1480], 149.7, [900, 30, 620], '#ffffff', 'float'],
+    ['ワイヤー', 'box', [9054, 15502, 2100], 149.7, [4, 4, 2500], '#3a3936', 'float'],
+    ['ワイヤー', 'box', [8346, 15915, 2100], 149.7, [4, 4, 2500], '#3a3936', 'float'],
+    ['天吊りパネル W1200', 'box', [7759, 16772, 1050], 116.8, [1200, 30, 1050], '#ffffff', 'float'],
+    ['ワイヤー', 'box', [8011, 16272, 2100], 116.8, [4, 4, 2500], '#3a3936', 'float'],
+    ['ワイヤー', 'box', [7506, 17272, 2100], 116.8, [4, 4, 2500], '#3a3936', 'float'],
+    ['天吊りパネル W1200', 'box', [7728, 19352, 1050], 62.2, [1200, 30, 1050], '#ffffff', 'float'],
+    ['ワイヤー', 'box', [7467, 18856, 2100], 62.2, [4, 4, 2500], '#3a3936', 'float'],
+    ['ワイヤー', 'box', [7990, 19847, 2100], 62.2, [4, 4, 2500], '#3a3936', 'float'],
+    ['天吊りパネル W900', 'box', [8700, 20410, 1050], 30.4, [900, 30, 1050], '#ffffff', 'float'],
+    ['ワイヤー', 'box', [8346, 20202, 2100], 30.4, [4, 4, 2500], '#3a3936', 'float'],
+    ['ワイヤー', 'box', [9053, 20617, 2100], 30.4, [4, 4, 2500], '#3a3936', 'float'],
+  ]],
+];
+function addExhibit([who, short, rows]) {
+  const g = rid(), ops = [];
+  for (const [name, type, loc, rz, size, color, mount] of rows) {
+    ops.push({ c: 'objects', id: rid(), v: { type, name: short + '｜' + name, loc: loc.map(a => a / 1000), rot: [0, 0, rz * DEG], scale: size.map(a => a / 1000),
+      color, opacity: 1, hidden: false, by: prefs.name || 'ゲスト', created: Date.now(), mount, group: g } });
+  }
+  if (walk) exitWalk(); if (planMode) setPlanMode(false); if (ceilMode) setCeilMode(false);
+  commit(ops, who + 'の展示を追加');
+  setSelection(ops.map(o => 'objects:' + o.id), 'objects:' + ops[0].id); frameSelected();
+  toast(who + 'の展示（展示図から作った試作）を置きました。クリック1回でまとめて選べます', 3200);
 }
 // fold a follow-up placement of a just-created object into that creation's undo step
 function amendLast(k) {
@@ -3049,6 +3102,9 @@ const addMenu = () => [
   '-',
   { head: 'サンプル' },
   ...SAMPLES.map(sm => ({ label: sm[0], shortcut: sm[1], action: () => addSample(sm) })),
+  '-',
+  { head: 'みんなの展示（展示図から試作）' },
+  ...EXHIBITS.map(ex => ({ label: ex[0], action: () => addExhibit(ex) })),
 ];
 const objectMenu = () => [
   { label: '複製', shortcut: 'Shift D', action: duplicateSelected, disabled: !sel() },
@@ -3339,7 +3395,7 @@ function renderOutliner(soft) {
     if (openTree.has('user')) {
       for (const [id, v] of users) {
         if (q && !v.name.toLowerCase().includes(q)) continue;
-        row({ key: 'objects:' + id, depth: 2, icon: ico(v.type === 'box' ? 'box' : v.type === 'image' ? 'image' : 'model', v.type === 'image' ? 'img' : v.type === 'model' ? 'mdl' : ''), name: v.name, grouped: groupIds(v.group).length > 1,
+        row({ key: 'objects:' + id, depth: 2, icon: ico(v.type === 'box' || v.type === 'cyl' ? 'box' : v.type === 'image' ? 'image' : 'model', v.type === 'image' ? 'img' : v.type === 'model' ? 'mdl' : ''), name: v.name, grouped: groupIds(v.group).length > 1,
           buttons: [{ icon: v.hidden ? 'eyeOff' : 'eye', off: v.hidden, title: '表示／非表示', action: () => setHidden(['objects:' + id], !v.hidden) }] });
       }
       if (!users.length) rows.push(Object.assign(document.createElement('div'), { className: 'note', style: 'padding:4px 34px', textContent: 'Shift+A で追加、またはファイルをドロップ' }));
