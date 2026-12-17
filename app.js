@@ -9,6 +9,9 @@ import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { Line2 } from 'three/addons/lines/Line2.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { OutlinePass } from 'three/addons/postprocessing/OutlinePass.js';
@@ -1841,7 +1844,7 @@ function setPlanMode(on) {
   } else if (nav3d) {
     nav.target.fromArray(nav3d.target); Object.assign(nav, { dist: nav3d.dist, yaw: nav3d.yaw, pitch: nav3d.pitch, ortho: nav3d.ortho, preset: nav3d.preset }); persp.fov = nav3d.fov;
   }
-  applyClip(); applyLook(); updateCamera(); setHints();
+  applyClip(); applyLook(); updateCamera(); setHints(); applyFacilities();
 }
 
 // ceiling view: everything below CEIL_CUT is cut away and you look up from underneath at the wiring and ducts
@@ -1857,11 +1860,145 @@ function setCeilMode(on) {
   } else if (navCeil) {
     nav.target.fromArray(navCeil.target); Object.assign(nav, { dist: navCeil.dist, yaw: navCeil.yaw, pitch: navCeil.pitch, ortho: navCeil.ortho, preset: navCeil.preset }); persp.fov = navCeil.fov;
   }
-  syncViewSeg(); applyClip(); updateCamera(); setHints();
+  syncViewSeg(); applyClip(); updateCamera(); setHints(); applyFacilities();
 }
 function syncViewSeg() { const v = ceilMode ? 'ceil' : planMode ? 'plan' : '3d'; document.querySelectorAll('#viewSeg button').forEach(b => b.classList.toggle('on', b.dataset.view === v)); }
 function setView(v) { if (v === 'ceil') setCeilMode(true); else { setCeilMode(false); setPlanMode(v === 'plan'); } }
 document.querySelectorAll('#viewSeg button').forEach(b => b.onclick = () => setView(b.dataset.view));
+
+// =====================================================================
+// Venue facilities: outlets, walls that take screws or only tape, lighting rails to hang things from.
+// Each is a layer switched on and off from 「会場の設備」 (per PC, like the other display settings).
+// =====================================================================
+// From the venue's papers (corridor wiring drawing 2025, setup rules 2026, gallery wiring drawing 2019), moved onto this
+// model's walls: the model's gallery is up to about 1 m off the drawings, so the positions are approximate.
+// Plan metres [u, v] as in VENUE. Walls are faces with the room on side n (−v), s (+v), e (+u) or w (−u).
+const FAC_COLOR = { screw: '#ff4d00', tape: '#2f80ed', outlet: '#12a150', rail: '#8b5cf6' };
+const FAC_SIDE = { n: [0, -1], s: [0, 1], e: [1, 0], w: [-1, 0] };
+const FACILITIES = {
+  walls: [   // corridor: aluminium top wall and ends (tape), wood-wool fixed walls (screws)
+    ['tape', 's', [[0, 0.31], [59.9, 0.31]]],   // the model's aluminium slats stand about 0.3 m off the wall line
+    ['tape', 'e', [[0, 0], [0, 7.67]]],
+    ['tape', 'w', [[59.9, 0], [59.9, 4.6]]],
+    ['screw', 'n', [[3.62, 7.67], [18.02, 7.67]]],
+    ['screw', 'n', [[21.68, 7.67], [36.08, 7.67]]],
+    ['screw', 'n', [[39.71, 7.67], [55.91, 7.67]]],
+    // gallery: concrete and ALC (tape), plasterboard by the stairs and the store (screws), wood wool at reception (screws)
+    ['tape', 's', [[79.41, 0], [89.62, 0]]],
+    ['screw', 'w', [[89.62, 0], [89.62, 4.69]]],
+    ['screw', 's', [[89.62, 4.69], [91.2, 4.69]]],
+    ['tape', 's', [[91.2, 4.69], [99.57, 4.69]]],
+    ['tape', 'w', [[99.57, 4.69], [99.57, 5.29]]],
+    ['tape', 's', [[99.57, 5.29], [102.55, 5.29]]],
+    ['screw', 'w', [[102.55, 5.29], [102.55, 14.81]]],
+    ['screw', 'w', [[102.55, 17.62], [102.55, 19.25]]],
+    ['tape', 'n', [[102.55, 19.25], [99.57, 19.25]]],
+    ['tape', 'e', [[99.57, 19.25], [99.57, 18.23]]],
+    ['tape', 'n', [[99.57, 18.23], [95.38, 18.23]]],
+    ['tape', 'n', [[89.54, 22.2], [81.37, 22.2]]],
+    ['tape', 'e', [[81.37, 22.2], [81.37, 18]]],
+    ['tape', 's', [[81.37, 18], [83.99, 18]]],
+    ['tape', 'e', [[83.99, 18], [83.99, 15.46]]],
+    ['tape', 'e', [[83.99, 15.46], [83.99, 8.09]]],
+    ['screw', 'n', [[79.41, 5.39], [83.9, 5.39]]],
+    ['screw', 'e', [[83.9, 5.39], [83.9, 8.09]]],
+  ],
+  // [u, v, side, sockets]: corridor 6 places (both ends of each fixed wall), gallery 8 places (6 sockets at the sinks)
+  outlets: [[3.77, 7.67, 'n', 2], [17.9, 7.67, 'n', 2], [21.8, 7.67, 'n', 2], [35.9, 7.67, 'n', 2], [39.85, 7.67, 'n', 2], [55.8, 7.67, 'n', 2],
+    [83.49, 0, 's', 2], [88.45, 0, 's', 2], [98.47, 4.69, 's', 2], [83.99, 9.4, 'e', 2], [83.99, 17.11, 'e', 2], [92.52, 19.1, 'n', 2],
+    [100.59, 19.25, 'n', 2], [91.2, 20.65, 'n', 6]],
+  // [height, points]: corridor rails sit on the ceiling, gallery rails hang at 3.1 / 3.6 m
+  rails: [
+    [4.6, [[0.66, 2.46], [9.65, 2.46]]],
+    [4.6, [[12.65, 2.46], [21.66, 2.46]]],
+    [4.6, [[26.65, 2.46], [41.64, 2.46]]],
+    [4.6, [[47.64, 2.46], [56.63, 2.46]]],
+    [4.6, [[1.66, 5.97], [58.64, 5.97]]],
+    [3.1, [[81.27, 1.12], [88.81, 1.12], [88.81, 7.13], [81.27, 7.13], [81.27, 1.12]]],
+    [3.6, [[86.01, 9.8], [85.54, 9.8], [85.54, 16.55]]],
+    [3.6, [[87.34, 9.8], [87.81, 9.8], [87.81, 16.55]]],
+    [3.6, [[82.45, 19.2], [82.45, 21.15], [89.05, 21.15]]],
+    [3.6, [[92.51, 6.63], [101.37, 6.63], [101.37, 15.63], [92.51, 15.63], [92.51, 6.63]]],
+  ],
+};
+const FAC_LAYERS = ['outlets', 'walls', 'rails'];
+prefs.fac ??= {};
+const facRoot = new THREE.Group(); facRoot.name = 'facilities'; scene.add(facRoot);
+// walls: see-through colour on the wall face in 3D, a thick line along the face in the plan
+const facLayer = { outlets: new THREE.Group(), walls: new THREE.Group(), wallLines: new THREE.Group(), rails: new THREE.Group() };
+for (const g of Object.values(facLayer)) facRoot.add(g);
+const facLineMats = [];
+{
+  const at = (u, v, s, off, z) => { const [du, dv] = FAC_SIDE[s]; return planToWorld(u + du * off, v + dv * off).setZ(z); };
+  const lineMat = (color, linewidth, dashed = false) => {
+    const m = new LineMaterial({ color, linewidth, dashed, dashSize: 0.5, gapSize: 0.32 });
+    facLineMats.push(m); return m;
+  };
+  const fatLine = (pts, mat) => {
+    const g = new LineGeometry(); g.setPositions(pts.flatMap(p => [p.x, p.y, p.z]));
+    const l = new Line2(g, mat); l.computeLineDistances(); l.raycast = () => {}; l.renderOrder = 5; return l;
+  };
+  const faceMat = {}, faceLine = {};
+  for (const k of ['screw', 'tape']) {
+    faceMat[k] = new THREE.MeshBasicMaterial({ color: FAC_COLOR[k], transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false, clippingPlanes: [clipPlane] });
+    faceLine[k] = lineMat(FAC_COLOR[k], 5);
+  }
+  for (const [k, s, pts] of FACILITIES.walls) {
+    for (let i = 1; i < pts.length; i++) {
+      const a = at(...pts[i - 1], s, 0.03, 0), b = at(...pts[i], s, 0.03, 0);
+      const g = new THREE.BufferGeometry().setFromPoints([a.clone().setZ(0.04), b.clone().setZ(0.04), b.clone().setZ(2.7), a.clone().setZ(2.7)]);
+      g.setIndex([0, 1, 2, 0, 2, 3]);
+      const m = new THREE.Mesh(g, faceMat[k]); m.raycast = () => {}; m.renderOrder = 4; facLayer.walls.add(m);
+    }
+    facLayer.wallLines.add(fatLine(pts.map(([u, v]) => at(u, v, s, 0.1, 0.1)), faceLine[k]));
+  }
+  const railMat = lineMat(FAC_COLOR.rail, 3, true);
+  for (const [h, pts] of FACILITIES.rails) facLayer.rails.add(fatLine(pts.map(([u, v]) => planToWorld(u, v).setZ(h)), railMat));
+  // outlets: a dot with the number of sockets, about 25 cm above the floor just off the wall
+  for (const [u, v, s, n] of FACILITIES.outlets) {
+    const el = document.createElement('div'); el.className = 'fac-outlet'; el.textContent = n;
+    const o = new CSS2DObject(el); o.position.copy(at(u, v, s, 0.2, 0.25)); facLayer.outlets.add(o);
+  }
+  const fit = () => { for (const m of facLineMats) m.resolution.set(viewport.clientWidth, viewport.clientHeight); requestRender(); };
+  fit(); new ResizeObserver(fit).observe(viewport);
+}
+function applyFacilities() {
+  const f = prefs.fac;
+  facLayer.outlets.visible = !!f.outlets && !ceilMode;
+  for (const o of facLayer.outlets.children) o.visible = facLayer.outlets.visible;   // CSS labels don't follow their parent's visibility
+  facLayer.walls.visible = !!f.walls && !planMode && !ceilMode;
+  facLayer.wallLines.visible = !!f.walls && planMode;
+  facLayer.rails.visible = !!f.rails;
+  for (const m of facLineMats) m.depthTest = !planMode;   // the flat plan draws them on top of everything
+  for (const c of document.querySelectorAll('#facPop input[data-fac]')) c.checked = !!f[c.dataset.fac];
+  $('facBtn').classList.toggle('on', FAC_LAYERS.some(k => f[k]));
+  requestRender();
+}
+// labels are drawn over everything, so in 3D an outlet behind a wall is shown faint; the flat plan shows them all plainly
+const facRay = new THREE.Raycaster(), facTo = new V3();
+function cullOutlets() {
+  if (!facLayer.outlets.visible) return;
+  for (const o of facLayer.outlets.children) {
+    let behind = false;
+    if (!planMode) {
+      if (camera.isOrthographicCamera) { camera.getWorldDirection(facTo).negate(); facRay.far = 1e4; }
+      else { facTo.subVectors(camera.position, o.position); facRay.far = facTo.length(); facTo.normalize(); }
+      facRay.set(o.position, facTo);
+      behind = facRay.intersectObject(spaceRoot, true).some(h => h.object.isMesh && visibleChain(h.object) && clipPlane.distanceToPoint(h.point) >= -1e-4);
+    }
+    o.element.classList.toggle('behind', behind);
+  }
+}
+function openFacilities() {
+  const pop = $('facPop'); if (!pop.classList.contains('hidden')) return pop.classList.add('hidden');
+  const r = $('facBtn').getBoundingClientRect();
+  pop.style.left = Math.max(8, Math.min(r.left, innerWidth - Math.min(360, innerWidth - 16) - 8)) + 'px'; pop.style.top = r.bottom + 6 + 'px';
+  pop.classList.remove('hidden'); applyFacilities();
+}
+$('facBtn').onclick = openFacilities;
+for (const c of document.querySelectorAll('#facPop input[data-fac]')) c.onchange = () => { prefs.fac[c.dataset.fac] = c.checked; savePrefs(); applyFacilities(); };
+document.addEventListener('pointerdown', e => { const pop = $('facPop'); if (!pop.classList.contains('hidden') && !pop.contains(e.target) && !e.target.closest('#facBtn')) pop.classList.add('hidden'); });
+applyFacilities();
 
 // =====================================================================
 // Measurements box (bottom right, like a value control box)
@@ -3574,7 +3711,7 @@ function render(force) {
   const px = p => (nav.ortho ? (ortho.top - ortho.bottom) : 2 * camera.position.distanceTo(p) * Math.tan(persp.fov * DEG / 2)) / viewport.clientHeight;
   for (const g of [...rulerObjs.values(), tempRuler].filter(Boolean)) for (const d of [g.userData.da, g.userData.db]) d.scale.setScalar(px(d.getWorldPosition(tmpV)) * 3.5);
   sky.position.copy(camera.position);
-  composer.render(); labelRenderer.render(scene, camera); updateCursorEl(); drawGizmo();
+  composer.render(); cullOutlets(); labelRenderer.render(scene, camera); updateCursorEl(); drawGizmo();
 }
 renderer.setAnimationLoop(() => render());
 

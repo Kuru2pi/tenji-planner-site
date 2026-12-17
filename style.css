@@ -224,8 +224,8 @@ body.local #peers { display: none; }
 @media (max-width: 760px) {
   .brand-name { display: none; }
   .seg button { padding: 0 10px; }
-  .tool .t, .tool .k, #hints, #topbar > .chip:not(#shareBtn):not(#rosterBtn), #topbar > .chip-pair { display: none; }
-  #shareBtn, #rosterBtn { font-size: 0; gap: 0; padding: 0 9px; }   /* icon only */
+  .tool .t, .tool .k, #hints, #topbar > .chip:not(#shareBtn):not(#rosterBtn):not(#facBtn), #topbar > .chip-pair { display: none; }
+  #shareBtn, #rosterBtn, #facBtn { font-size: 0; gap: 0; padding: 0 9px; }   /* icon only */
   .card { left: 10px; right: 10px; width: auto; top: auto; bottom: 76px; max-height: 45%; }
 }
 
@@ -282,3 +282,21 @@ body.local #peers { display: none; }
 .ro-x { color: var(--muted); }
 .lbl3d.zone { font-size: 10.5px; padding: 1px 6px 1px 5px; border-left: 3px solid var(--zc); }
 #rightCol.min #rightBody > *:not(.props-title) { display: none; }
+
+/* ---------- venue facilities (outlets, wall types, lighting rails) ---------- */
+.fac-pop { position: fixed; right: auto; width: min(360px, calc(100vw - 16px)); padding: 12px 14px 12px; gap: 0; white-space: normal; word-break: auto-phrase; z-index: 30; }
+.fac-head { font-weight: 700; color: var(--text); padding-bottom: 2px; }
+.fac-row { display: flex; align-items: center; gap: 8px; min-height: 30px; margin-top: 6px; color: var(--text); font-weight: 600; cursor: pointer; }
+.fac-row input { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }
+.fac-key { display: flex; align-items: center; gap: 9px; min-height: 20px; padding-left: 23px; color: var(--muted); font-size: 12px; }
+.fac-key b { color: var(--text); font-weight: 600; }
+.fac-dot, .fac-outlet { display: grid; place-items: center; border-radius: 50%; background: #12a150; color: #fff; font-style: normal; font-weight: 700; font-variant-numeric: tabular-nums; }
+.fac-dot { width: 16px; height: 16px; font-size: 10px; flex: none; }
+.fac-bar { width: 16px; height: 5px; border-radius: 2px; background: var(--c); flex: none; }
+.fac-dash { width: 16px; height: 3px; flex: none; background: repeating-linear-gradient(90deg, #8b5cf6 0 5px, transparent 5px 8px); }
+.fac-note { margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--line-soft); color: var(--dim); font-size: 11px; line-height: 1.55; }
+.fac-outlet { width: 18px; height: 18px; font-size: 11px; box-shadow: 0 0 0 2px #fff, 0 1px 4px rgba(0,0,0,.35); }
+.fac-outlet.behind { opacity: .3; box-shadow: 0 0 0 2px #fff; }
+/* the header gets crowded below ~1290px: the button shows only its icon, then the app name goes */
+@media (max-width: 1290px) { #facBtn { font-size: 0; gap: 0; padding: 0 9px; } }
+@media (max-width: 1200px) { .brand-name { display: none; } }
