@@ -397,6 +397,7 @@ function frameBox(box) {
   nav.target.copy(s.center); nav.dist = Math.max(0.5, s.radius / Math.sin(persp.fov * DEG / 2) * 1.05); updateCamera();
 }
 function frameAll() {
+  if (walk) exitWalk();
   const b = BUILDING.clone();
   for (const h of userRoot.children) if (h.visible) b.expandByObject(h);
   frameBox(b);
@@ -1754,7 +1755,7 @@ const TOOLS = [
   'sep',
   { id: 'move', tip: '移動（M／Gでマウス移動）', icon: '<path d="M8 1.5v13M1.5 8h13M8 1.5 6 3.5M8 1.5l2 2M8 14.5l-2-2M8 14.5l2-2M1.5 8l2-2M1.5 8l2 2M14.5 8l-2-2M14.5 8l-2 2"/>' },
   { id: 'rotate', tip: '回転（Q／R）', icon: '<path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v2.5h-2.5"/>' },
-  { id: 'scale', tip: '尺度（Shift+S）', icon: '<path d="M2 7V2h5M14 9v5H9M2 2l5 5M14 14 9 9M9 2h5v5"/>' },
+  { id: 'scale', tip: '尺度（S）', icon: '<path d="M2 7V2h5M14 9v5H9M2 2l5 5M14 14 9 9M9 2h5v5"/>' },
   'sep',
   { id: 'line', tip: 'ライン：床をクリックして点を打ち、ダブルクリックかEnterで終わる（L）', icon: '<path d="M2 12 6.5 6l3.5 4 4-6"/><circle cx="2" cy="12" r="1"/><circle cx="14" cy="4" r="1"/>' },
   { id: 'route', tip: '導線：人が歩く道すじを描く（P）', icon: '<circle cx="4" cy="3.5" r="1.3"/><path d="M4 6v4l-1.5 4M4 10l1.5 4M9 13.5h2.5a2 2 0 0 0 0-4H9a2 2 0 0 1 0-4h4"/>' },
@@ -1762,7 +1763,7 @@ const TOOLS = [
   { id: 'cursor', tip: '3Dカーソルを置く（Shift+右クリックでも可）', icon: '<path d="M8 2.5 13.5 8 8 13.5 2.5 8z"/><circle cx="8" cy="8" r="1"/>' },
   'sep',
   { id: 'orbit', tip: 'オービット（O）', icon: '<ellipse cx="8" cy="8" rx="6" ry="2.6"/><path d="M8 2v12"/>' },
-  { id: 'pan', tip: 'パン', icon: '<path d="M8 1.5v13M1.5 8h13M8 1.5 6.5 3M8 1.5 9.5 3M8 14.5 6.5 13M8 14.5l1.5-1.5M1.5 8 3 6.5M1.5 8 3 9.5M14.5 8 13 6.5M14.5 8 13 9.5"/>' },
+  { id: 'pan', tip: 'パン（H）', icon: '<path d="M8 1.5v13M1.5 8h13M8 1.5 6.5 3M8 1.5 9.5 3M8 14.5 6.5 13M8 14.5l1.5-1.5M1.5 8 3 6.5M1.5 8 3 9.5M14.5 8 13 6.5M14.5 8 13 9.5"/>' },
   { id: 'zoom', tip: 'ズーム（Z）', icon: '<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/>' },
   { id: 'extents', tip: '全体表示（Shift+Z／Home）', action: () => frameAll(), icon: '<path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/>' },
 ];
@@ -1774,10 +1775,11 @@ function renderToolbar() {
   $('toolbar').querySelectorAll('.tool').forEach(b => b.onclick = () => { const t = TOOLS.find(x => x.id === b.dataset.tool); t.action ? t.action() : setTool(t.id); });
 }
 function setTool(t) {
+  if (walk) exitWalk();
   if (draw) cancelDraw();
   if (poly) { poly = null; updatePolyPreview(); }
   tool = t; renderToolbar(); attachGizmo(); setHints();
-  $('navPan').classList.toggle('on', t === 'pan'); $('navPan').title = t === 'pan' ? '平行移動モード中（クリックで選択に戻る／Esc）' : 'クリックで平行移動モード（ドラッグでも平行移動）';
+  $('navPan').classList.toggle('on', t === 'pan'); $('navPan').title = t === 'pan' ? '平行移動モード中（クリックかHで選択に戻る／Esc）' : 'クリックかHで平行移動モード（ドラッグでも平行移動）';
   renderer.domElement.style.cursor = { measure: 'crosshair', cursor: 'crosshair', draw: 'crosshair', erase: 'not-allowed', orbit: 'grab', pan: 'grab', zoom: 'zoom-in' }[t] || 'default';
   if (t === 'measure') { rightTab = 'measure'; scheduleUI(); }
   setVCB(VCB_LABEL[t] || '距離', '');
@@ -1826,6 +1828,7 @@ planFill.onBeforeCompile = sh => { sh.fragmentShader = sh.fragmentShader.replace
 const planFloor = new THREE.MeshBasicMaterial({ color: 0xefede7, clippingPlanes: [clipPlane], polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 });
 function setPlanMode(on) {
   if (on === planMode) return;
+  if (on && walk) exitWalk();
   if (on && ceilMode) setCeilMode(false);
   planMode = on; document.body.classList.toggle('plan', on); syncViewSeg();
   for (const m of spaceMeshes) {
@@ -1852,6 +1855,7 @@ function setPlanMode(on) {
 let navCeil = null;
 function setCeilMode(on) {
   if (on === ceilMode) return;
+  if (on && walk) exitWalk();
   if (on && planMode) setPlanMode(false);
   ceilMode = on; document.body.classList.toggle('ceil', on);
   if (on) {
@@ -2398,6 +2402,7 @@ function stopSim(quiet) {
   requestRender(); if (!quiet) scheduleUI();
 }
 function enterFollow() {
+  if (walk) exitWalk();
   if (planMode) setPlanMode(false);
   sim.saved = navSnapshot(); sim.follow = true; sim.lookYaw = 0; sim.lookPitch = 0; sim.fwd = null;
   nav.ortho = false; toast('この人の目線で歩いています：ドラッグで見回す／Escで終わる', 4000); setHints();
@@ -2605,14 +2610,20 @@ function threeViewDialog() {
 // Pointer input on the viewport
 // =====================================================================
 let drag = null;   // {kind, x, y, ...}
+const handMod = e => e.altKey || ((e.metaKey || e.ctrlKey) && (tool === 'select' || tool === 'move' || tool === 'rotate'));
 const canvas = renderer.domElement;
 canvas.addEventListener('contextmenu', e => e.preventDefault());
 canvas.addEventListener('pointerdown', e => {
   lastMouse = e; viewport.focus({ preventScroll: true });
-  if (walk) { if (e.button === 0) exitWalk(false); else if (e.button === 2) exitWalk(true); return; }
+  if (walk) { if (e.button === 0 || e.button === 1) { walk.look = { x: e.clientX, y: e.clientY }; canvas.setPointerCapture(e.pointerId); } e.preventDefault(); return; }
   if (modal) { if (e.button === 0) finishModal(false); else if (e.button === 2) finishModal(true); e.preventDefault(); return; }
   closeMenus();
-  const navBtn = e.button === 1 || (e.button === 0 && e.altKey);
+  if (e.button === 0 && tc.object && (tc.dragging || tc.axis)) return;      // gizmo handles it, modifiers and all
+  if (e.button === 0 && handMod(e)) {   // ⌘ / Option + drag: the hand, slides the view
+    drag = { kind: 'pan', x: e.clientX, y: e.clientY, viewDrag: true }; canvas.style.cursor = 'grabbing';
+    canvas.setPointerCapture(e.pointerId); e.preventDefault(); return;
+  }
+  const navBtn = e.button === 1;
   if (navBtn) {
     drag = { kind: e.shiftKey ? 'pan' : (e.ctrlKey || e.metaKey) ? 'zoom' : 'orbit', x: e.clientX, y: e.clientY };
     canvas.setPointerCapture(e.pointerId); e.preventDefault(); return;
@@ -2652,9 +2663,10 @@ canvas.addEventListener('pointerdown', e => {
 });
 canvas.addEventListener('pointermove', e => {
   lastMouse = e;
-  if (walk) return;
+  if (walk) { if (walk.look) { walkLook(e.clientX - walk.look.x, e.clientY - walk.look.y); walk.look.x = e.clientX; walk.look.y = e.clientY; } return; }
   if (modal) { modal.mouse = localXY(e); updateModal(); return; }
   if (!drag) {
+    if (handMod(e)) { canvas.style.cursor = 'grab'; return; }
     if (tool === 'draw' && draw) { drawMove(e); return; }
     if (tool === 'line' || tool === 'route') { polyMove(e); return; }
     if (tool === 'measure' || tool === 'draw' || tool === 'cursor') showSnapMark(snapSurface(e, snapping()));
@@ -2690,8 +2702,9 @@ canvas.addEventListener('pointermove', e => {
   updateStatusCoords(e);
 });
 canvas.addEventListener('pointerup', e => {
+  if (walk) { walk.look = null; return; }
   const d = drag; drag = null; if (!d) return;
-  if (d.viewDrag) { canvas.style.cursor = { orbit: 'grab', pan: 'grab', zoom: 'zoom-in' }[tool] || 'default'; return; }
+  if (d.viewDrag) { canvas.style.cursor = handMod(e) ? 'grab' : { orbit: 'grab', pan: 'grab', zoom: 'zoom-in' }[tool] || 'default'; return; }
   if (d.kind === 'tweak') {
     endEdit('移動'); $('modalText').classList.add('hidden'); setTool(tool); return;
   }
@@ -2812,7 +2825,7 @@ function pickRuler(e) {
 // wheel: mouse wheel zooms; trackpad two-finger scroll orbits (Shift pans), pinch zooms — like Blender on macOS
 canvas.addEventListener('wheel', e => {
   e.preventDefault();
-  if (modal) return;
+  if (modal || walk) return;
   const isMouseWheel = e.deltaMode === 1 || (e.wheelDeltaY !== undefined && e.wheelDeltaY !== 0 && Math.abs(e.wheelDeltaY) % 120 === 0 && e.deltaX === 0);
   if (e.ctrlKey && !isMouseWheel) zoom(Math.pow(1.01, e.deltaY));
   else if (isMouseWheel || e.ctrlKey || e.metaKey) zoom(Math.pow(1.0015, e.deltaY * (e.deltaMode === 1 ? 30 : 1)));
@@ -2830,63 +2843,52 @@ viewport.addEventListener('drop', e => {
 });
 
 // =====================================================================
-// Walk navigation (Shift+`)
+// Walk: stand at eye height, W A S D to walk, drag to look around (the 歩く button, or Shift+`)
 // =====================================================================
 let walk = null;
 function enterWalk() {
   if (walk) return;
-  if (nav.ortho) { nav.ortho = false; updateCamera(); }
-  walk = { saved: { target: nav.target.clone(), dist: nav.dist, yaw: nav.yaw, pitch: nav.pitch }, keys: new Set(), last: performance.now() };
-  canvas.requestPointerLock?.();
-  setHints(); requestRender(); walkLoop();
+  if (sim.follow) exitFollow();
+  if (planMode) setPlanMode(false);
+  if (ceilMode) setCeilMode(false);
+  if (tool !== 'select') setTool('select');
+  // stand where the middle of the screen meets the floor, facing the same way; the entrance if that is not on the floor
+  const eye = prefs.eye / 1000, ray = new THREE.Ray(camera.position.clone(), camera.getWorldDirection(new V3()));
+  let at = camera.position.z < SPAWN.z + 2.5 && !nav.ortho ? camera.position.clone() : ray.intersectPlane(new THREE.Plane(new V3(0, 0, 1), -SPAWN.z), new V3());
+  let fz = at && supportZ(at.x, at.y, SPAWN.z + 1, null, true);
+  if (fz == null) { at = SPAWN.clone(); fz = SPAWN.z; nav.yaw = 90 * DEG; }
+  Object.assign(nav, { ortho: false, autoOrtho: false, preset: null, pitch: 0, dist: 3 });
+  nav.target.set(at.x, at.y, fz + eye).addScaledVector(viewDir(), -nav.dist); updateCamera();
+  walk = { keys: new Set(), vel: new V3(), floor: fz, last: performance.now(), look: null };
+  $('navWalk').classList.add('on'); setHints();
+  toast('歩いています：W A S D で歩く／ドラッグで見回す／Esc で終わる', 4000);
+  requestAnimationFrame(walkLoop);
 }
-function exitWalk(cancel) {
+function exitWalk() {
   if (!walk) return;
-  if (cancel) Object.assign(nav, { ...walk.saved, target: walk.saved.target }); walk = null;
-  document.exitPointerLock?.(); updateCamera(); setHints();
+  walk = null; $('navWalk').classList.remove('on'); updateCamera(); setHints();
 }
-document.addEventListener('mousemove', e => {
-  if (!walk) return;
+function walkLook(dx, dy) {   // turn on the spot: drag right to turn right, down to look down
   const pos = camera.position.clone();
-  nav.yaw -= e.movementX * 0.0025; nav.pitch = THREE.MathUtils.clamp(nav.pitch - e.movementY * 0.0025, -1.5, 1.5);
+  nav.yaw -= dx * 0.004; nav.pitch = THREE.MathUtils.clamp(nav.pitch + dy * 0.004, -1.3, 1.3);
   nav.target.copy(pos).addScaledVector(viewDir(), -nav.dist); updateCamera();
-});
+}
 function walkLoop() {
   if (!walk) return;
   const now = performance.now(), dt = Math.min(0.05, (now - walk.last) / 1000); walk.last = now;
-  const k = walk.keys, sp = (k.has('ShiftLeft') || k.has('ShiftRight') ? 4 : 1.6) * dt;
-  const fwd = viewDir().negate(); fwd.z = 0; fwd.normalize(); const right = new V3(-Math.sin(nav.yaw), Math.cos(nav.yaw), 0);
-  const mv = new V3();
-  if (k.has('KeyW')) mv.add(fwd); if (k.has('KeyS')) mv.sub(fwd); if (k.has('KeyD')) mv.add(right); if (k.has('KeyA')) mv.sub(right);
-  if (k.has('KeyE')) mv.z += 1; if (k.has('KeyQ')) mv.z -= 1;
-  if (mv.lengthSq()) { nav.target.addScaledVector(mv.normalize(), sp); updateCamera(); }
-  requestAnimationFrame(walkLoop);
-}
-
-// =====================================================================
-// W A S D: slide the view along the floor while the keys are held
-// =====================================================================
-const fly = { keys: new Set(), vel: new V3(), last: 0, on: false };
-const FLY_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD']);
-function flyStart(code) {
-  fly.keys.add(code);
-  if (fly.on) return;
-  fly.on = true; fly.last = performance.now(); leaveScene(); requestAnimationFrame(flyLoop);
-}
-function flyLoop() {
-  const now = performance.now(), dt = Math.min(0.05, (now - fly.last) / 1000); fly.last = now;
-  const k = fly.keys;
-  // forward is where the camera looks, flattened onto the floor; looking straight down (the plan), it is screen-up
-  const fwd = new V3().setFromMatrixColumn(camera.matrixWorld, 2).negate().setZ(0);
-  if (fwd.lengthSq() < 1e-4) fwd.copy(camUp()).setZ(0);
-  fwd.normalize(); const right = camRight().setZ(0).normalize();
+  const k = walk.keys, fwd = viewDir().negate().setZ(0).normalize(), right = new V3(-Math.sin(nav.yaw), Math.cos(nav.yaw), 0);
   const want = new V3();
   if (k.has('KeyW')) want.add(fwd); if (k.has('KeyS')) want.sub(fwd); if (k.has('KeyD')) want.add(right); if (k.has('KeyA')) want.sub(right);
-  if (want.lengthSq()) want.normalize().multiplyScalar(THREE.MathUtils.clamp(nav.dist * 0.4, 2.5, 60));   // m/s: walking pace up close, faster from afar
-  fly.vel.lerp(want, 1 - Math.exp(-dt * 12));   // ease in and out instead of jumping
-  if (!k.size && fly.vel.lengthSq() < 0.01) { fly.vel.set(0, 0, 0); fly.on = false; return; }
-  nav.target.addScaledVector(fly.vel, dt); updateCamera();
-  requestAnimationFrame(flyLoop);
+  if (want.lengthSq()) want.normalize().multiplyScalar(k.has('ShiftLeft') || k.has('ShiftRight') ? 5 : 2);   // m/s
+  walk.vel.lerp(want, 1 - Math.exp(-dt * 10));   // ease in and out instead of jumping
+  if (walk.vel.lengthSq() > 1e-4) {
+    nav.target.addScaledVector(walk.vel, dt);
+    // keep the eyes at the same height above the floor, stepping up or down small changes such as the hall's raised floor
+    const p = nav.target.clone().addScaledVector(viewDir(), nav.dist), fz = supportZ(p.x, p.y, walk.floor + 0.3, null, true);
+    if (fz != null && Math.abs(fz - walk.floor) < 0.3) { nav.target.z += fz - walk.floor; walk.floor = fz; }
+    updateCamera();
+  } else walk.vel.set(0, 0, 0);
+  requestAnimationFrame(walkLoop);
 }
 
 // =====================================================================
@@ -2894,12 +2896,14 @@ function flyLoop() {
 // =====================================================================
 window.addEventListener('keydown', e => {
   if (e.key === 'Control' || e.key === 'Meta') { ctrlDown = true; applyGizmoSnap(); if (modal) updateModal(); }
-  if (e.key === 'Meta') fly.keys.clear();   // macOS drops the keyup of keys released while Cmd is down
   if (isTyping(e)) return;
   if (walk) {
-    if (e.code === 'Escape') exitWalk(true); else if (e.code === 'Enter' || e.code === 'Space') exitWalk(false); else walk.keys.add(e.code);
+    if (e.key === 'Meta') walk.keys.clear();   // macOS drops the keyup of keys released while ⌘ is down
+    if (e.metaKey || e.ctrlKey) return;        // leave the browser's own shortcuts alone
+    if (e.code === 'Escape') exitWalk(); else walk.keys.add(e.code);
     e.preventDefault(); return;
   }
+  if ((e.key === 'Alt' || e.key === 'Meta' || e.key === 'Control') && !drag && !modal && handMod(e)) canvas.style.cursor = 'grab';
   const mod = e.ctrlKey || e.metaKey;
   if (modal) {
     e.preventDefault();
@@ -2916,7 +2920,6 @@ window.addEventListener('keydown', e => {
   if (poly && !mod && polyKey(e)) { e.preventDefault(); return; }
   if (e.code === 'Escape' && sim.follow) { exitFollow(); return; }
   if (e.code === 'Escape') { closeMenus(); if (drag?.kind === 'ruler') { drag = null; hideTempRuler(); } if (tool === 'pan' || tool === 'orbit' || tool === 'zoom') setTool('select'); return; }
-  if (mod && e.code === 'KeyA') { e.preventDefault(); return selectAll(); }
   if (mod && e.code === 'KeyZ') { e.preventDefault(); return e.shiftKey ? redo() : undo(); }
   if (mod && e.code === 'KeyY') { e.preventDefault(); return redo(); }
   if (mod && e.code === 'KeyS') { e.preventDefault(); return saveBackup(); }
@@ -2925,7 +2928,6 @@ window.addEventListener('keydown', e => {
   if (mod && e.code === 'KeyG') { e.preventDefault(); return e.shiftKey ? ungroupSelected() : groupSelected(); }
   if (mod) return;
   const k = e.code;
-  if (FLY_KEYS.has(k) && !e.shiftKey && !e.altKey) { e.preventDefault(); if (!sim.follow) flyStart(k); return; }
   const numpad = { Numpad1: 'front', Numpad3: 'right', Numpad7: 'top', Digit1: 'front', Digit3: 'right', Digit7: 'top' };
   const opposite = { front: 'back', right: 'left', top: 'bottom' };
   if (numpad[k]) { e.preventDefault(); return setPreset(e.ctrlKey || e.altKey ? opposite[numpad[k]] : numpad[k]); }
@@ -2942,18 +2944,20 @@ window.addEventListener('keydown', e => {
   if (k === 'Backquote' && e.shiftKey) return enterWalk();
   if (k === 'KeyA' && e.shiftKey) { e.preventDefault(); return openMenu(addMenu(), lastMouse.clientX, lastMouse.clientY, '追加'); }
   if (k === 'KeyA' && e.altKey) { e.preventDefault(); return setSelection([], null); }
+  if (k === 'KeyA') return selectAll();
   if (k === 'KeyD' && e.shiftKey) return duplicateSelected();
   if (k === 'KeyG') return startModal('G');
   if (k === 'KeyR') return startModal('R');
-  if (k === 'KeyS' && e.shiftKey) return startModal('S');
+  if (k === 'KeyS') return startModal('S');
   if (k === 'KeyX' || k === 'Delete' || k === 'Backspace') {
     if (k === 'KeyX') { if (selected.size || selRuler) openMenu([{ label: '削除', action: deleteSelected }], lastMouse.clientX, lastMouse.clientY, 'OK?'); }
     else deleteSelected();
     return;
   }
+  if (k === 'KeyH' && e.altKey && e.shiftKey) { e.preventDefault(); const keep = new Set(selected); return setHidden([...userHolders.keys()].map(id => 'objects:' + id).filter(x => !keep.has(x) && userHolders.get(splitKey(x)[1]).visible), true); }
   if (k === 'KeyH' && e.altKey) { e.preventDefault(); return unhideAll(); }
-  if (k === 'KeyH' && e.shiftKey) { const keep = new Set(selected); return setHidden([...userHolders.keys()].map(id => 'objects:' + id).filter(x => !keep.has(x) && userHolders.get(splitKey(x)[1]).visible), true); }
-  if (k === 'KeyH') return hideSelected();
+  if (k === 'KeyH' && e.shiftKey) return hideSelected();
+  if (k === 'KeyH') return setTool(tool === 'pan' ? 'select' : 'pan');   // H: the hand
   if (k === 'KeyN') { prefs.rightPanel = !prefs.rightPanel; savePrefs(); return scheduleUI(); }
   if (k === 'KeyT') return setTool('measure');
   if (k === 'KeyZ' && e.altKey) { prefs.xray = !prefs.xray; savePrefs(); return applyXray(); }
@@ -2973,9 +2977,9 @@ window.addEventListener('keydown', e => {
 window.addEventListener('keyup', e => {
   if (e.key === 'Control' || e.key === 'Meta') { ctrlDown = false; applyGizmoSnap(); if (modal) updateModal(); }
   if (walk) walk.keys.delete(e.code);
-  fly.keys.delete(e.code);
+  if ((e.key === 'Alt' || e.key === 'Meta' || e.key === 'Control') && !drag && !handMod(e)) canvas.style.cursor = { orbit: 'grab', pan: 'grab', zoom: 'zoom-in' }[tool] || 'default';
 });
-window.addEventListener('blur', () => { ctrlDown = false; fly.keys.clear(); });
+window.addEventListener('blur', () => { ctrlDown = false; walk?.keys.clear(); });
 function invertSelection() {
   const all = [...userHolders.entries()].filter(([, h]) => h.visible).map(([id]) => 'objects:' + id);
   setSelection(all.filter(k => !selected.has(k)));
@@ -3032,7 +3036,7 @@ const objectMenu = () => [
   { label: '3Dカーソルを選択物へ', action: cursorToSelected, disabled: !sel() },
   '-',
   { label: '名前を変更', shortcut: 'F2', action: renameActive, disabled: !activeKey?.startsWith('objects:') },
-  { label: '非表示', shortcut: 'H', action: hideSelected, disabled: !sel() },
+  { label: '非表示', shortcut: 'Shift H', action: hideSelected, disabled: !sel() },
   { label: 'すべて再表示', shortcut: 'Alt H', action: unhideAll },
 ];
 function pickFiles(kind) {
@@ -3080,7 +3084,7 @@ const VIEW_MENUS = {
     { label: 'ウォーク', shortcut: 'Shift `', action: enterWalk },
   ],
   '選択': () => [
-    { label: 'すべて', shortcut: 'Ctrl A', action: selectAll },
+    { label: 'すべて', shortcut: 'A', action: selectAll },
     { label: '解除', shortcut: 'Alt A', action: () => setSelection([], null) },
     { label: '反転', shortcut: 'Ctrl I', action: invertSelection },
   ],
@@ -3599,17 +3603,17 @@ function renderPeers() {
 function setHints() {
   const k = (key, t) => `<span class="k"><b>${key}</b>${t}</span>`;
   let h;
-  if (walk) h = [k('W A S D', '移動'), k('Q E', '上下'), k('Shift', '速く'), k('クリック / Enter', '確定'), k('Esc / 右クリック', 'キャンセル')];
+  if (walk) h = [k('W A S D', '歩く'), k('Shift', '速く歩く'), k('ドラッグ', '見回す'), k('Esc / 歩くボタン', '歩くのをやめる')];
   else if (modal) h = [k('左クリック / Enter', '確定'), k('右クリック / Esc', 'キャンセル'), k('X Y Z', '軸に制限'), k('Shift+X Y Z', '平面'), k('数字', '値を入力'), k('Ctrl', 'スナップ切替')];
   else if (tool === 'draw') h = !draw ? [k('クリック', '始点'), k('Esc', 'やめる')]
     : draw.phase === 1 ? [k('クリック', '対角の点'), k('数値 Enter', '幅,奥行（例 900,450）'), k('Esc', 'やめる')]
     : [k('上下に動かす', '高さ'), k('クリック', '確定'), k('数値 Enter', '高さ（mm）'), k('Esc', 'やめる')];
   else if (tool === 'erase') h = [k('クリック', 'オブジェクト・メジャーを削除')];
   else if (tool === 'line' || tool === 'route') h = [k('クリック', '点を打つ'), k('ダブルクリック / Enter', '終わる'), k('Shift', '縦横にまっすぐ'), k('Backspace', '1点戻す'), k('Esc', 'やめる')];
-  else if (tool === 'orbit' || tool === 'pan' || tool === 'zoom') h = [k('ドラッグ', { orbit: '回転', pan: '平行移動', zoom: 'ズーム' }[tool]), k('ホイール', 'ズーム'), k(tool === 'pan' ? '手のボタン / Esc' : 'Esc', '選択に戻る')];
+  else if (tool === 'orbit' || tool === 'pan' || tool === 'zoom') h = [k('ドラッグ', { orbit: '回転', pan: '平行移動', zoom: 'ズーム' }[tool]), k('ホイール', 'ズーム'), k(tool === 'pan' ? '手のボタン / H / Esc' : 'Esc', '選択に戻る')];
   else if (tool === 'measure') h = [k('ドラッグ', '2点間を測る'), k('Ctrl', '吸着の切り替え'), k('Shift', '軸にそろえる'), k('端をドラッグ', '編集'), k('X / Delete', '削除')];
   else if (tool === 'rotate') h = [k('物をクリック', '選ぶ'), k('輪をドラッグ', '回す'), k('Ctrl', '5°刻みの切り替え')];
-  else h = [k('物をドラッグ', '移動'), k('何もない所をドラッグ', planMode ? '平行移動' : '視点を回す'), k('Shift+ドラッグ', '範囲選択'), k('ホイール', 'ズーム'), k('W A S D', '前後左右に動く'), k('Delete', '削除')];
+  else h = [k('物をドラッグ', '移動'), k('何もない所をドラッグ', planMode ? '平行移動' : '視点を回す'), k('Shift+ドラッグ', '範囲選択'), k('⌘ / Option+ドラッグ', '平行移動'), k('ホイール', 'ズーム'), k('Delete', '削除')];
   if (sim.follow) h = [k('ドラッグ', '見回す'), k('Esc', '目線をやめる')];
   $('hints').innerHTML = h.join('');
 }
@@ -3693,6 +3697,7 @@ function drawGizmo() {
   // the hand: click to switch to pan mode (dragging anywhere slides the view), click again to go back to selecting
   dragBtn($('navPan'), (dx, dy) => pan(dx, dy), () => setTool(tool === 'pan' ? 'select' : 'pan'));
   $('navEye').onclick = eyeView;
+  $('navWalk').onclick = () => { if (walk) exitWalk(); else enterWalk(); $('navWalk').blur(); viewport.focus({ preventScroll: true }); };
   $('navOrtho').onclick = frameAll;
 }
 
@@ -3778,12 +3783,12 @@ async function openManual() {
 function helpDialog() {
   const bg = document.createElement('div'); bg.className = 'dialog-bg'; bg.onclick = e => { if (e.target === bg) bg.remove(); };
   const rows = [
-    ['視点'], ['中ボタンドラッグ / Alt+左ドラッグ', '視点回転'], ['Shift+中 / Shift+Alt+左', '平行移動'], ['ホイール / Ctrl+中', 'ズーム'], ['W / A / S / D', '前後左右に動く（押している間）'],
+    ['視点'], ['中ボタンドラッグ', '視点回転'], ['Shift+中 / ⌘・Option（Ctrl・Alt）+左ドラッグ', '平行移動'], ['H', '平行移動モード（手のひら）の切り替え'], ['ホイール / Ctrl+中', 'ズーム'],
     ['トラックパッド 2本指', '視点回転（Shiftで平行移動・ピンチでズーム）'], ['テンキー 1 / 3 / 7（数字キーでも可）', '前面 / 右面 / 上面（Ctrlで反対側）'],
-    ['テンキー 5', '透視投影 ↔ 平行投影'], ['テンキー 0', '目線（スタート地点・床+1600mm）'], ['テンキー . / Home', '選択物を表示 / 全体を表示'], ['Shift+`', 'ウォーク（WASD・QE）'],
-    ['選択'], ['左クリック', '選択（Shiftで追加）'], ['左ドラッグ', '矩形選択（Shift追加・Ctrl除外）'], ['Ctrl+A / Alt+A / Ctrl+I', 'すべて / 解除 / 反転'],
-    ['編集'], ['G / R / Shift+S', '移動 / 回転 / 拡大縮小 → X・Y・Z で軸制限、Shift+軸で平面、数字で値（mm・°・倍率）'], ['Ctrl（操作中）', 'スナップ切替（ヘッダーの磁石で既定値）'],
-    ['Shift+D', '複製'], ['X / Delete', '削除'], ['H / Alt+H / Shift+H', '隠す / すべて表示 / 選択以外を隠す'], ['Shift+A', '追加メニュー'], ['Shift+右クリック', '3Dカーソルを置く（壁に置くと画像が壁に掛かる）'],
+    ['テンキー 5', '透視投影 ↔ 平行投影'], ['テンキー 0', '目線（スタート地点・床+1600mm）'], ['テンキー . / Home', '選択物を表示 / 全体を表示'], ['左の歩くボタン / Shift+`', '歩いて見る（WASD で歩く・ドラッグで見回す・Esc で終わる）'],
+    ['選択'], ['左クリック', '選択（Shiftで追加）'], ['Shift+左ドラッグ', '範囲選択'], ['A / Alt+A / Ctrl+I', 'すべて / 解除 / 反転'],
+    ['編集'], ['G / R / S', '移動 / 回転 / 拡大縮小 → X・Y・Z で軸制限、Shift+軸で平面、数字で値（mm・°・倍率）'], ['Ctrl（操作中）', 'スナップ切替（ヘッダーの磁石で既定値）'],
+    ['Shift+D', '複製'], ['X / Delete', '削除'], ['Shift+H / Alt+H / Shift+Alt+H', '隠す / すべて表示 / 選択以外を隠す'], ['Shift+A', '追加メニュー'], ['Shift+右クリック', '3Dカーソルを置く（壁に置くと画像が壁に掛かる）'],
     ['F2', '名前を変更'], ['Ctrl+Z / Ctrl+Shift+Z', '元に戻す / やり直す'], ['N / T', 'サイドバー / ツールバー'], ['Alt+Z', 'X線'], ['M', '計測ツール'],
     ['ファイル'], ['ドラッグ＆ドロップ', 'glb・gltf・obj・fbx・stl・png・jpg を読み込み'], ['Ctrl+S', 'バックアップ保存（JSON）'],
   ];
