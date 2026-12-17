@@ -29,7 +29,7 @@
   <div class="spacer"></div>
   <span class="chip-pair" title="スナップ（操作中は Ctrl で一時的に切り替え）"><button class="chip on" id="snapBtn"><svg class="i" viewBox="0 0 16 16"><path d="M4 2v6a4 4 0 0 0 8 0V2M4 5h3M9 5h3"/></svg>スナップ</button><div class="nf center hdr-num" id="snapInc"></div></span>
   <button class="chip on" id="labelsBtn" title="名前と寸法を表示">寸法ラベル</button>
-  <button class="chip" id="facBtn" title="コンセント・ビスを打てる壁・天吊りの場所を表示"><svg class="i" viewBox="0 0 16 16"><path d="M8 2.5 14 5.5 8 8.5 2 5.5z"/><path d="m2 8.3 6 3 6-3M2 11l6 3 6-3"/></svg>会場の設備</button>
+  <button class="chip" id="facBtn" title="コンセント・ビスを打てる壁・天吊り・出入口の場所を表示"><svg class="i" viewBox="0 0 16 16"><path d="M8 2.5 14 5.5 8 8.5 2 5.5z"/><path d="m2 8.3 6 3 6-3M2 11l6 3 6-3"/></svg>会場の設備</button>
   <button class="add-btn" id="addBtn"><svg class="i" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg>追加</button>
   <button class="icon-btn" id="undoBtn" title="元に戻す（Ctrl+Z）"><svg class="i" viewBox="0 0 16 16"><path d="M5.5 4 2.5 7l3 3M3 7h7a3.5 3.5 0 0 1 0 7H8"/></svg></button>
   <button class="icon-btn" id="redoBtn" title="やり直す（Ctrl+Shift+Z）"><svg class="i" viewBox="0 0 16 16"><path d="m10.5 4 3 3-3 3M13 7H6a3.5 3.5 0 0 0 0 7h2"/></svg></button>
@@ -51,12 +51,18 @@
     <div class="fac-head">会場の設備</div>
     <label class="fac-row"><input type="checkbox" data-fac="outlets"><span class="fac-name">コンセント</span></label>
     <div class="fac-key"><i class="fac-dot">2</i><span>数字は口数（床から約25cm）</span></div>
+    <div class="fac-key"><i class="fac-dash" style="--c:#12a150"></i><span>通路は点線の範囲ごとに合計20Aまで。<br>ギャラリーは1か所20Aまで</span></div>
     <label class="fac-row"><input type="checkbox" data-fac="walls"><span class="fac-name">壁の種類</span></label>
     <div class="fac-key"><i class="fac-bar" style="--c:#ff4d00"></i><span><b>ビスを打てる</b>　木毛セメント・石膏ボード・可動壁</span></div>
-    <div class="fac-key"><i class="fac-bar" style="--c:#2f80ed"></i><span><b>テープだけ</b>　コンクリート・アルミなど</span></div>
+    <div class="fac-key"><i class="fac-bar" style="--c:#2f80ed"></i><span><b>テープだけ</b>　コンクリート・アルミ・扉など</span></div>
+    <div class="fac-key"><i class="fac-box"></i><span>可動壁はギャラリー6台・通路4台。<br>エリアをまたいでは動かせない</span></div>
     <label class="fac-row"><input type="checkbox" data-fac="rails"><span class="fac-name">天吊り（照明レール）</span></label>
     <div class="fac-key"><i class="fac-dash"></i><span>軽い物だけ。3kg以上は会場に相談</span></div>
-    <p class="fac-note">会場の図面と設営ルールから。位置はおおよそで、ギャラリーのレールは下見で確認します。</p>
+    <label class="fac-row"><input type="checkbox" data-fac="access"><span class="fac-name">出入口と通り道</span></label>
+    <div class="fac-key"><i class="fac-tag dest">非常口</i><span>受付からここまで、台車1台が通れる道を空ける</span></div>
+    <div class="fac-key"><i class="fac-tag door">扉2</i><span>扉2・3は開け閉めできる。<br>可動壁を2台までしまえる</span></div>
+    <div class="fac-key"><i class="fac-hatch"></i><span>受付の中は立ち入り禁止</span></div>
+    <p class="fac-note">会場の図面と設営ルールから。位置はおおよそで、ギャラリーのレールは下見で確認します。ホールの壁は資料に種類がないため、テープだけにしています。</p>
   </div>
 </header>
 

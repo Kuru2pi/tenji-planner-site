@@ -501,6 +501,7 @@ function syncSpace(key) {
   const o = spaceOverride(key) || {}, b = h.userData.base;
   h.position.fromArray(o.loc || b.loc); h.rotation.set(...(o.rot || b.rot)); h.scale.fromArray(o.scale || b.scale);
   h.visible = !spaceDeleted(key) && !o.hidden;
+  if (h.userData.role === 'partition') facTint(h, true);
   if (!h.visible) { selected.delete('space:' + key); if (activeKey === 'space:' + key) activeKey = null; }
 }
 
@@ -554,7 +555,7 @@ function syncObject(id) {
     o.material.color.set(v.color || '#ffffff');
     o.material.opacity = v.opacity ?? 1; o.material.transparent = (v.opacity ?? 1) < 1; o.material.depthWrite = (v.opacity ?? 1) >= 1;
   });
-  updateLabel(h);
+  updateLabel(h); facTint(h, isMovableWall(v));
 }
 function buildShape(h, v) {
   if (v.type === 'box') {
@@ -1876,15 +1877,23 @@ document.querySelectorAll('#viewSeg button').forEach(b => b.onclick = () => setV
 const FAC_COLOR = { screw: '#ff4d00', tape: '#2f80ed', outlet: '#12a150', rail: '#8b5cf6' };
 const FAC_SIDE = { n: [0, -1], s: [0, 1], e: [1, 0], w: [-1, 0] };
 const FACILITIES = {
-  walls: [   // corridor: aluminium top wall and ends (tape), wood-wool fixed walls (screws)
+  walls: [   // corridor: aluminium top wall and ends (tape), wood-wool fixed walls (screws), steel sliding doors between them (tape)
     ['tape', 's', [[0, 0.31], [59.9, 0.31]]],   // the model's aluminium slats stand about 0.3 m off the wall line
     ['tape', 'e', [[0, 0], [0, 7.67]]],
     ['tape', 'w', [[59.9, 0], [59.9, 4.6]]],
+    ['tape', 'n', [[0, 7.67], [3.58, 7.67]]],
     ['screw', 'n', [[3.62, 7.67], [18.02, 7.67]]],
+    ['tape', 'n', [[18.08, 7.67], [21.68, 7.67]]],   // door 3
     ['screw', 'n', [[21.68, 7.67], [36.08, 7.67]]],
+    ['tape', 'n', [[36.1, 7.67], [39.7, 7.67]]],     // door 2
     ['screw', 'n', [[39.71, 7.67], [55.91, 7.67]]],
+    // hall (shop & cafe): the papers give no wall type and mark none as taking screws, so tape
+    ['tape', 'e', [[59.96, 0], [59.96, 4.6]]],
+    ['tape', 'n', [[62.38, 8.34], [69.06, 8.34]]],
     // gallery: concrete and ALC (tape), plasterboard by the stairs and the store (screws), wood wool at reception (screws)
-    ['tape', 's', [[79.41, 0], [89.62, 0]]],
+    ['tape', 's', [[60.01, 0], [89.62, 0]]],         // from the hall on
+    ['tape', 'w', [[89.54, 19.37], [89.54, 22.17]]],
+    ['tape', 'n', [[89.54, 19.37], [95.38, 19.37]]], // front of the sink corner and toilets (the model only has the sink's side wall)
     ['screw', 'w', [[89.62, 0], [89.62, 4.69]]],
     ['screw', 's', [[89.62, 4.69], [91.2, 4.69]]],
     ['tape', 's', [[91.2, 4.69], [99.57, 4.69]]],
@@ -1905,8 +1914,15 @@ const FACILITIES = {
   ],
   // [u, v, side, sockets]: corridor 6 places (both ends of each fixed wall), gallery 8 places (6 sockets at the sinks)
   outlets: [[3.77, 7.67, 'n', 2], [17.9, 7.67, 'n', 2], [21.8, 7.67, 'n', 2], [35.9, 7.67, 'n', 2], [39.85, 7.67, 'n', 2], [55.8, 7.67, 'n', 2],
-    [83.49, 0, 's', 2], [88.45, 0, 's', 2], [98.47, 4.69, 's', 2], [83.99, 9.4, 'e', 2], [83.99, 17.11, 'e', 2], [92.52, 19.1, 'n', 2],
+    [83.49, 0, 's', 2], [88.45, 0, 's', 2], [98.47, 4.69, 's', 2], [83.99, 9.4, 'e', 2], [83.99, 17.11, 'e', 2], [92.52, 19.37, 'n', 2],
     [100.59, 19.25, 'n', 2], [91.2, 20.65, 'n', 6]],
+  // the corridor's outlets share two 20 A circuits: the two by entrance 1, and the other four. [from u, to u, v, label at u]
+  circuits: [[39.85, 55.8, 7.0, 47.8], [3.77, 35.9, 7.0, 10.8]],
+  // doors and entrances [u, v, z, name]; the places a trolley must reach from reception; reception is off limits
+  doors: [[19.88, 8.32, 2.2, '扉3'], [37.9, 8.32, 2.2, '扉2'], [57.95, 8.55, 2.2, '入口1'], [61.93, 8.55, 2.2, '入口']],   // on the door itself
+  dests: [[89.1, 4.0, 1.6, '非常口'], [93.0, 17.7, 1.6, '水場・トイレ'], [101.9, 16.2, 1.6, '倉庫入口']],
+  noEntry: { pts: [[69.06, 6.0], [79.41, 6.0], [79.41, 5.39], [83.81, 5.39], [83.81, 8.09], [79.41, 8.09], [79.41, 8.34], [69.06, 8.34]],
+    label: [74.3, 7.1, 1.4, '受付（中は立ち入り禁止）'] },
   // [height, points]: corridor rails sit on the ceiling, gallery rails hang at 3.1 / 3.6 m
   rails: [
     [4.6, [[0.66, 2.46], [9.65, 2.46]]],
@@ -1921,13 +1937,13 @@ const FACILITIES = {
     [3.6, [[92.51, 6.63], [101.37, 6.63], [101.37, 15.63], [92.51, 15.63], [92.51, 6.63]]],
   ],
 };
-const FAC_LAYERS = ['outlets', 'walls', 'rails'];
+const FAC_LAYERS = ['outlets', 'walls', 'rails', 'access'];
 prefs.fac ??= {};
 const facRoot = new THREE.Group(); facRoot.name = 'facilities'; scene.add(facRoot);
 // walls: see-through colour on the wall face in 3D, a thick line along the face in the plan
-const facLayer = { outlets: new THREE.Group(), walls: new THREE.Group(), wallLines: new THREE.Group(), rails: new THREE.Group() };
+const facLayer = { outlets: new THREE.Group(), walls: new THREE.Group(), wallLines: new THREE.Group(), rails: new THREE.Group(), access: new THREE.Group() };
 for (const g of Object.values(facLayer)) facRoot.add(g);
-const facLineMats = [];
+const facLineMats = [], facFlatMats = [];   // drawn on top of everything in the flat plan
 {
   const at = (u, v, s, off, z) => { const [du, dv] = FAC_SIDE[s]; return planToWorld(u + du * off, v + dv * off).setZ(z); };
   const lineMat = (color, linewidth, dashed = false) => {
@@ -1937,6 +1953,10 @@ const facLineMats = [];
   const fatLine = (pts, mat) => {
     const g = new LineGeometry(); g.setPositions(pts.flatMap(p => [p.x, p.y, p.z]));
     const l = new Line2(g, mat); l.computeLineDistances(); l.raycast = () => {}; l.renderOrder = 5; return l;
+  };
+  const tag = (cls, text, pos) => {
+    const el = document.createElement('div'); el.className = cls; el.textContent = text;
+    const o = new CSS2DObject(el); o.position.copy(pos); return o;
   };
   const faceMat = {}, faceLine = {};
   for (const k of ['screw', 'tape']) {
@@ -1955,38 +1975,75 @@ const facLineMats = [];
   const railMat = lineMat(FAC_COLOR.rail, 3, true);
   for (const [h, pts] of FACILITIES.rails) facLayer.rails.add(fatLine(pts.map(([u, v]) => planToWorld(u, v).setZ(h)), railMat));
   // outlets: a dot with the number of sockets, about 25 cm above the floor just off the wall
-  for (const [u, v, s, n] of FACILITIES.outlets) {
-    const el = document.createElement('div'); el.className = 'fac-outlet'; el.textContent = n;
-    const o = new CSS2DObject(el); o.position.copy(at(u, v, s, 0.2, 0.25)); facLayer.outlets.add(o);
+  for (const [u, v, s, n] of FACILITIES.outlets) facLayer.outlets.add(tag('fac-outlet', n, at(u, v, s, 0.2, 0.25)));
+  // the corridor's two circuits: a dashed bracket on the floor under the outlets it covers, with the limit on it
+  const ampMat = lineMat(FAC_COLOR.outlet, 2, true);
+  for (const [a, b, v, lu] of FACILITIES.circuits) {
+    facLayer.outlets.add(fatLine([[a, v + 0.45], [a, v], [b, v], [b, v + 0.45]].map(([u, w]) => planToWorld(u, w).setZ(0.03)), ampMat));
+    facLayer.outlets.add(tag('fac-tag amp', '合計20A', planToWorld(lu, v).setZ(0.25)));   // beside a wall, not a door
   }
+  // doors and entrances, the places a trolley must reach, and the off-limits reception (hatched on the floor)
+  for (const [u, v, z, t] of FACILITIES.doors) { const o = tag('fac-tag door', t, planToWorld(u, v).setZ(z)); o.userData.inside = 1.0; facLayer.access.add(o); }
+  for (const [u, v, z, t] of FACILITIES.dests) facLayer.access.add(tag('fac-tag dest', t, planToWorld(u, v).setZ(z)));
+  const ne = FACILITIES.noEntry, cv = document.createElement('canvas'); cv.width = cv.height = 64;
+  const cx = cv.getContext('2d');
+  cx.fillStyle = 'rgba(229,72,77,0.16)'; cx.fillRect(0, 0, 64, 64);
+  cx.strokeStyle = 'rgba(229,72,77,0.8)'; cx.lineWidth = 7;
+  for (const k of [-1, 0, 1]) { cx.beginPath(); cx.moveTo(k * 64, 64); cx.lineTo(k * 64 + 64, 0); cx.stroke(); }
+  const hatch = new THREE.CanvasTexture(cv); hatch.wrapS = hatch.wrapT = THREE.RepeatWrapping; hatch.repeat.set(2.2, 2.2); hatch.colorSpace = THREE.SRGBColorSpace;
+  const neMat = new THREE.MeshBasicMaterial({ map: hatch, transparent: true, depthWrite: false, side: THREE.DoubleSide }); facFlatMats.push(neMat);
+  const patch = new THREE.Mesh(new THREE.ShapeGeometry(new THREE.Shape(ne.pts.map(([u, v]) => { const p = planToWorld(u, v); return new THREE.Vector2(p.x, p.y); }))), neMat);
+  patch.position.z = 0.12; patch.raycast = () => {}; patch.renderOrder = 3;   // the hall floor is about 9 cm up
+  facLayer.access.add(patch, tag('fac-tag ban', ne.label[3], planToWorld(ne.label[0], ne.label[1]).setZ(ne.label[2])));
   const fit = () => { for (const m of facLineMats) m.resolution.set(viewport.clientWidth, viewport.clientHeight); requestRender(); };
   fit(); new ResizeObserver(fit).observe(viewport);
+}
+// movable walls are wood wool too: tint the exhibitors' 「可動壁」 boxes, and the model's own ones when brought back.
+// Declared so that syncObject can call this before this part of the file has run.
+var facTintMat;
+function isMovableWall(v) { return v?.type === 'box' && /^可動壁/.test(v.name || ''); }
+function facTint(h, want) {
+  let t = h.userData.facTint;
+  if (want && !t) {
+    facTintMat ??= new THREE.MeshBasicMaterial({ color: '#ff4d00', transparent: true, opacity: 0.5, depthWrite: false });
+    const ms = []; h.traverse(o => { if (o.isMesh && (h.userData.c !== 'objects' || o.userData.tint)) ms.push(o); });
+    t = h.userData.facTint = ms.map(o => {
+      const m = new THREE.Mesh(o.geometry, facTintMat); m.scale.setScalar(1.004); m.raycast = () => {}; m.renderOrder = 4; o.add(m); return m;
+    });
+  }
+  for (const m of t || []) m.visible = want && !!prefs.fac?.walls && !ceilMode;
 }
 function applyFacilities() {
   const f = prefs.fac;
   facLayer.outlets.visible = !!f.outlets && !ceilMode;
-  for (const o of facLayer.outlets.children) o.visible = facLayer.outlets.visible;   // CSS labels don't follow their parent's visibility
+  facLayer.access.visible = !!f.access && !ceilMode;
+  for (const g of [facLayer.outlets, facLayer.access]) for (const o of g.children) if (o.isCSS2DObject) o.visible = g.visible;   // CSS labels don't follow their parent's visibility
   facLayer.walls.visible = !!f.walls && !planMode && !ceilMode;
   facLayer.wallLines.visible = !!f.walls && planMode;
   facLayer.rails.visible = !!f.rails;
-  for (const m of facLineMats) m.depthTest = !planMode;   // the flat plan draws them on top of everything
+  for (const m of [...facLineMats, ...facFlatMats]) m.depthTest = !planMode;   // the flat plan draws them on top of everything
+  for (const [id, h] of userHolders) facTint(h, isMovableWall(store.objects[id]));
+  for (const h of spaceHolders.values()) if (h.userData.role === 'partition') facTint(h, true);
   for (const c of document.querySelectorAll('#facPop input[data-fac]')) c.checked = !!f[c.dataset.fac];
   $('facBtn').classList.toggle('on', FAC_LAYERS.some(k => f[k]));
   requestRender();
 }
-// labels are drawn over everything, so in 3D an outlet behind a wall is shown faint; the flat plan shows them all plainly
+// labels are drawn over everything, so in 3D a label behind a wall is shown faint; the flat plan shows them all plainly
 const facRay = new THREE.Raycaster(), facTo = new V3();
-function cullOutlets() {
-  if (!facLayer.outlets.visible) return;
-  for (const o of facLayer.outlets.children) {
-    let behind = false;
-    if (!planMode) {
-      if (camera.isOrthographicCamera) { camera.getWorldDirection(facTo).negate(); facRay.far = 1e4; }
-      else { facTo.subVectors(camera.position, o.position); facRay.far = facTo.length(); facTo.normalize(); }
-      facRay.set(o.position, facTo);
-      behind = facRay.intersectObject(spaceRoot, true).some(h => h.object.isMesh && visibleChain(h.object) && clipPlane.distanceToPoint(h.point) >= -1e-4);
+function cullFacLabels() {
+  for (const g of [facLayer.outlets, facLayer.access]) {
+    if (!g.visible) continue;
+    for (const o of g.children) {
+      if (!o.isCSS2DObject) continue;
+      let behind = false;
+      if (!planMode) {
+        if (camera.isOrthographicCamera) { camera.getWorldDirection(facTo).negate(); facRay.far = 1e4; }
+        else { facTo.subVectors(camera.position, o.position); facRay.far = facTo.length(); facTo.normalize(); }
+        facRay.set(o.position, facTo); facRay.near = o.userData.inside || 0;   // a door's label sits inside the door
+        behind = facRay.intersectObject(spaceRoot, true).some(h => h.object.isMesh && visibleChain(h.object) && clipPlane.distanceToPoint(h.point) >= -1e-4);
+      }
+      o.element.classList.toggle('behind', behind);
     }
-    o.element.classList.toggle('behind', behind);
   }
 }
 function openFacilities() {
@@ -3711,7 +3768,7 @@ function render(force) {
   const px = p => (nav.ortho ? (ortho.top - ortho.bottom) : 2 * camera.position.distanceTo(p) * Math.tan(persp.fov * DEG / 2)) / viewport.clientHeight;
   for (const g of [...rulerObjs.values(), tempRuler].filter(Boolean)) for (const d of [g.userData.da, g.userData.db]) d.scale.setScalar(px(d.getWorldPosition(tmpV)) * 3.5);
   sky.position.copy(camera.position);
-  composer.render(); cullOutlets(); labelRenderer.render(scene, camera); updateCursorEl(); drawGizmo();
+  composer.render(); cullFacLabels(); labelRenderer.render(scene, camera); updateCursorEl(); drawGizmo();
 }
 renderer.setAnimationLoop(() => render());
 
