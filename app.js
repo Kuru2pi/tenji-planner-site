@@ -481,7 +481,7 @@ loadSpaceBuffer().then(buf => gltfLoader.parseAsync(buf, '')).then(gltf => {
   }
   applyXray();
   for (const key of spaceHolders.keys()) syncSpace(key);
-  redrapeAll();
+  redrapeAll(); seatOutlets();
   $('loading').remove(); frameAll(); refreshPanels(); requestRender();
 }).catch(err => { $('loading').textContent = '展示空間を読み込めませんでした：' + err.message; });
 
@@ -1944,6 +1944,18 @@ const FACILITIES = {
 const FAC_LAYERS = ['outlets', 'walls', 'rails', 'access'];
 prefs.fac ??= {};
 const facRoot = new THREE.Group(); facRoot.name = 'facilities'; scene.add(facRoot);
+const outletRoot = new THREE.Group(); outletRoot.name = 'outlets'; scene.add(outletRoot);
+// once the room is loaded: an outlet whose wall is not in the model (the sink corner) keeps its dot but gets no plate in mid-air
+function seatOutlets() {
+  spaceRoot.updateMatrixWorld(true);
+  const rc = new THREE.Raycaster(); rc.far = 0.45;
+  for (const g of outletRoot.children) {
+    const f = new V3(Math.cos(g.rotation.z), Math.sin(g.rotation.z), 0);   // into the room
+    rc.set(g.position.clone().addScaledVector(f, 0.3), f.clone().negate());
+    g.visible = rc.intersectObject(spaceRoot, true).some(h => h.object.isMesh && holderFromObject(h.object)?.visible);
+  }
+  requestRender();
+}
 // walls: see-through colour on the wall face in 3D, a thick line along the face in the plan
 const facLayer = { outlets: new THREE.Group(), walls: new THREE.Group(), wallLines: new THREE.Group(), rails: new THREE.Group(), access: new THREE.Group() };
 for (const g of Object.values(facLayer)) facRoot.add(g);
@@ -1979,7 +1991,23 @@ const facLineMats = [], facFlatMats = [];   // drawn on top of everything in the
   const railMat = lineMat(FAC_COLOR.rail, 3, true);
   for (const [h, pts] of FACILITIES.rails) facLayer.rails.add(fatLine(pts.map(([u, v]) => planToWorld(u, v).setZ(h)), railMat));
   // outlets: a dot with the number of sockets, about 25 cm above the floor just off the wall
-  for (const [u, v, s, n] of FACILITIES.outlets) facLayer.outlets.add(tag('fac-outlet', n, at(u, v, s, 0.2, 0.25)));
+  for (const [u, v, s, n] of FACILITIES.outlets) facLayer.outlets.add(tag('fac-outlet', n, at(u, v, s, 0.15, 0.45)));   // just above the outlet itself
+  // the outlets themselves, always shown as part of the room: a plate for every two sockets on the wall face, centred 25 cm up.
+  // drawn after the see-through wall colour (which sits 3 cm off the wall and writes no depth), so it does not tint them
+  const plateMat = new THREE.MeshStandardMaterial({ color: '#f4f2ec', roughness: 0.6, transparent: true, clippingPlanes: [clipPlane] });
+  const holeMat = new THREE.MeshStandardMaterial({ color: '#4a4945', roughness: 0.8, transparent: true, clippingPlanes: [clipPlane] });
+  const plateGeo = new THREE.BoxGeometry(0.01, 0.07, 0.12), holeGeo = new THREE.BoxGeometry(0.004, 0.034, 0.024);
+  for (const [u, v, s, n] of FACILITIES.outlets) {
+    const p = at(u, v, s, 0, 0.25), f = at(u, v, s, 1, 0.25).sub(p), g = new THREE.Group();
+    g.position.copy(p); g.rotation.z = Math.atan2(f.y, f.x);   // local +x points into the room
+    const plates = Math.ceil(n / 2);
+    for (let i = 0; i < plates; i++) {
+      const y = (i - (plates - 1) / 2) * 0.09;
+      const plate = new THREE.Mesh(plateGeo, plateMat); plate.position.set(0.005, y, 0); plate.renderOrder = 5; g.add(plate);
+      for (const z of [0.027, -0.027]) { const h = new THREE.Mesh(holeGeo, holeMat); h.position.set(0.011, y, z); h.renderOrder = 6; g.add(h); }
+    }
+    g.traverse(o => { o.raycast = () => {}; }); outletRoot.add(g);
+  }
   // the corridor's two circuits: a dashed bracket on the floor under the outlets it covers, with the limit on it
   const ampMat = lineMat(FAC_COLOR.outlet, 2, true);
   for (const [a, b, v, lu] of FACILITIES.circuits) {
