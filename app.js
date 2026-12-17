@@ -1754,7 +1754,7 @@ const TOOLS = [
   'sep',
   { id: 'move', tip: '移動（M／Gでマウス移動）', icon: '<path d="M8 1.5v13M1.5 8h13M8 1.5 6 3.5M8 1.5l2 2M8 14.5l-2-2M8 14.5l2-2M1.5 8l2-2M1.5 8l2 2M14.5 8l-2-2M14.5 8l-2 2"/>' },
   { id: 'rotate', tip: '回転（Q／R）', icon: '<path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v2.5h-2.5"/>' },
-  { id: 'scale', tip: '尺度（S）', icon: '<path d="M2 7V2h5M14 9v5H9M2 2l5 5M14 14 9 9M9 2h5v5"/>' },
+  { id: 'scale', tip: '尺度（Shift+S）', icon: '<path d="M2 7V2h5M14 9v5H9M2 2l5 5M14 14 9 9M9 2h5v5"/>' },
   'sep',
   { id: 'line', tip: 'ライン：床をクリックして点を打ち、ダブルクリックかEnterで終わる（L）', icon: '<path d="M2 12 6.5 6l3.5 4 4-6"/><circle cx="2" cy="12" r="1"/><circle cx="14" cy="4" r="1"/>' },
   { id: 'route', tip: '導線：人が歩く道すじを描く（P）', icon: '<circle cx="4" cy="3.5" r="1.3"/><path d="M4 6v4l-1.5 4M4 10l1.5 4M9 13.5h2.5a2 2 0 0 0 0-4H9a2 2 0 0 1 0-4h4"/>' },
@@ -2864,10 +2864,37 @@ function walkLoop() {
 }
 
 // =====================================================================
+// W A S D: slide the view along the floor while the keys are held
+// =====================================================================
+const fly = { keys: new Set(), vel: new V3(), last: 0, on: false };
+const FLY_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD']);
+function flyStart(code) {
+  fly.keys.add(code);
+  if (fly.on) return;
+  fly.on = true; fly.last = performance.now(); leaveScene(); requestAnimationFrame(flyLoop);
+}
+function flyLoop() {
+  const now = performance.now(), dt = Math.min(0.05, (now - fly.last) / 1000); fly.last = now;
+  const k = fly.keys;
+  // forward is where the camera looks, flattened onto the floor; looking straight down (the plan), it is screen-up
+  const fwd = new V3().setFromMatrixColumn(camera.matrixWorld, 2).negate().setZ(0);
+  if (fwd.lengthSq() < 1e-4) fwd.copy(camUp()).setZ(0);
+  fwd.normalize(); const right = camRight().setZ(0).normalize();
+  const want = new V3();
+  if (k.has('KeyW')) want.add(fwd); if (k.has('KeyS')) want.sub(fwd); if (k.has('KeyD')) want.add(right); if (k.has('KeyA')) want.sub(right);
+  if (want.lengthSq()) want.normalize().multiplyScalar(THREE.MathUtils.clamp(nav.dist * 0.4, 2.5, 60));   // m/s: walking pace up close, faster from afar
+  fly.vel.lerp(want, 1 - Math.exp(-dt * 12));   // ease in and out instead of jumping
+  if (!k.size && fly.vel.lengthSq() < 0.01) { fly.vel.set(0, 0, 0); fly.on = false; return; }
+  nav.target.addScaledVector(fly.vel, dt); updateCamera();
+  requestAnimationFrame(flyLoop);
+}
+
+// =====================================================================
 // Keyboard (Blender keymap)
 // =====================================================================
 window.addEventListener('keydown', e => {
   if (e.key === 'Control' || e.key === 'Meta') { ctrlDown = true; applyGizmoSnap(); if (modal) updateModal(); }
+  if (e.key === 'Meta') fly.keys.clear();   // macOS drops the keyup of keys released while Cmd is down
   if (isTyping(e)) return;
   if (walk) {
     if (e.code === 'Escape') exitWalk(true); else if (e.code === 'Enter' || e.code === 'Space') exitWalk(false); else walk.keys.add(e.code);
@@ -2889,6 +2916,7 @@ window.addEventListener('keydown', e => {
   if (poly && !mod && polyKey(e)) { e.preventDefault(); return; }
   if (e.code === 'Escape' && sim.follow) { exitFollow(); return; }
   if (e.code === 'Escape') { closeMenus(); if (drag?.kind === 'ruler') { drag = null; hideTempRuler(); } if (tool === 'pan' || tool === 'orbit' || tool === 'zoom') setTool('select'); return; }
+  if (mod && e.code === 'KeyA') { e.preventDefault(); return selectAll(); }
   if (mod && e.code === 'KeyZ') { e.preventDefault(); return e.shiftKey ? redo() : undo(); }
   if (mod && e.code === 'KeyY') { e.preventDefault(); return redo(); }
   if (mod && e.code === 'KeyS') { e.preventDefault(); return saveBackup(); }
@@ -2897,6 +2925,7 @@ window.addEventListener('keydown', e => {
   if (mod && e.code === 'KeyG') { e.preventDefault(); return e.shiftKey ? ungroupSelected() : groupSelected(); }
   if (mod) return;
   const k = e.code;
+  if (FLY_KEYS.has(k) && !e.shiftKey && !e.altKey) { e.preventDefault(); if (!sim.follow) flyStart(k); return; }
   const numpad = { Numpad1: 'front', Numpad3: 'right', Numpad7: 'top', Digit1: 'front', Digit3: 'right', Digit7: 'top' };
   const opposite = { front: 'back', right: 'left', top: 'bottom' };
   if (numpad[k]) { e.preventDefault(); return setPreset(e.ctrlKey || e.altKey ? opposite[numpad[k]] : numpad[k]); }
@@ -2913,11 +2942,10 @@ window.addEventListener('keydown', e => {
   if (k === 'Backquote' && e.shiftKey) return enterWalk();
   if (k === 'KeyA' && e.shiftKey) { e.preventDefault(); return openMenu(addMenu(), lastMouse.clientX, lastMouse.clientY, '追加'); }
   if (k === 'KeyA' && e.altKey) { e.preventDefault(); return setSelection([], null); }
-  if (k === 'KeyA') return selectAll();
   if (k === 'KeyD' && e.shiftKey) return duplicateSelected();
   if (k === 'KeyG') return startModal('G');
   if (k === 'KeyR') return startModal('R');
-  if (k === 'KeyS') return startModal('S');
+  if (k === 'KeyS' && e.shiftKey) return startModal('S');
   if (k === 'KeyX' || k === 'Delete' || k === 'Backspace') {
     if (k === 'KeyX') { if (selected.size || selRuler) openMenu([{ label: '削除', action: deleteSelected }], lastMouse.clientX, lastMouse.clientY, 'OK?'); }
     else deleteSelected();
@@ -2945,8 +2973,9 @@ window.addEventListener('keydown', e => {
 window.addEventListener('keyup', e => {
   if (e.key === 'Control' || e.key === 'Meta') { ctrlDown = false; applyGizmoSnap(); if (modal) updateModal(); }
   if (walk) walk.keys.delete(e.code);
+  fly.keys.delete(e.code);
 });
-window.addEventListener('blur', () => { ctrlDown = false; });
+window.addEventListener('blur', () => { ctrlDown = false; fly.keys.clear(); });
 function invertSelection() {
   const all = [...userHolders.entries()].filter(([, h]) => h.visible).map(([id]) => 'objects:' + id);
   setSelection(all.filter(k => !selected.has(k)));
@@ -3051,7 +3080,7 @@ const VIEW_MENUS = {
     { label: 'ウォーク', shortcut: 'Shift `', action: enterWalk },
   ],
   '選択': () => [
-    { label: 'すべて', shortcut: 'A', action: selectAll },
+    { label: 'すべて', shortcut: 'Ctrl A', action: selectAll },
     { label: '解除', shortcut: 'Alt A', action: () => setSelection([], null) },
     { label: '反転', shortcut: 'Ctrl I', action: invertSelection },
   ],
@@ -3580,10 +3609,16 @@ function setHints() {
   else if (tool === 'orbit' || tool === 'pan' || tool === 'zoom') h = [k('ドラッグ', { orbit: '回転', pan: '平行移動', zoom: 'ズーム' }[tool]), k('ホイール', 'ズーム'), k(tool === 'pan' ? '手のボタン / Esc' : 'Esc', '選択に戻る')];
   else if (tool === 'measure') h = [k('ドラッグ', '2点間を測る'), k('Ctrl', '吸着の切り替え'), k('Shift', '軸にそろえる'), k('端をドラッグ', '編集'), k('X / Delete', '削除')];
   else if (tool === 'rotate') h = [k('物をクリック', '選ぶ'), k('輪をドラッグ', '回す'), k('Ctrl', '5°刻みの切り替え')];
-  else h = [k('物をドラッグ', '移動'), k('何もない所をドラッグ', planMode ? '平行移動' : '視点を回す'), k('Shift+ドラッグ', '範囲選択'), k('ホイール', 'ズーム'), k('Delete', '削除')];
+  else h = [k('物をドラッグ', '移動'), k('何もない所をドラッグ', planMode ? '平行移動' : '視点を回す'), k('Shift+ドラッグ', '範囲選択'), k('ホイール', 'ズーム'), k('W A S D', '前後左右に動く'), k('Delete', '削除')];
   if (sim.follow) h = [k('ドラッグ', '見回す'), k('Esc', '目線をやめる')];
   $('hints').innerHTML = h.join('');
 }
+// keep the hints left of the bottom toolbar (its width changes with the window); hide them when there is no room
+function fitHints() {
+  const el = $('hints'), room = $('toolbar').getBoundingClientRect().left - el.getBoundingClientRect().left - 16;
+  el.style.maxWidth = Math.max(0, room) + 'px'; el.style.visibility = room < 150 ? 'hidden' : '';
+}
+{ const ro = new ResizeObserver(fitHints); ro.observe($('toolbar')); ro.observe(viewport); }
 function updateStatusCoords(e) { /* cursor readout lives in the status bar's right side */ }
 
 // =====================================================================
@@ -3743,11 +3778,11 @@ async function openManual() {
 function helpDialog() {
   const bg = document.createElement('div'); bg.className = 'dialog-bg'; bg.onclick = e => { if (e.target === bg) bg.remove(); };
   const rows = [
-    ['視点'], ['中ボタンドラッグ / Alt+左ドラッグ', '視点回転'], ['Shift+中 / Shift+Alt+左', '平行移動'], ['ホイール / Ctrl+中', 'ズーム'],
+    ['視点'], ['中ボタンドラッグ / Alt+左ドラッグ', '視点回転'], ['Shift+中 / Shift+Alt+左', '平行移動'], ['ホイール / Ctrl+中', 'ズーム'], ['W / A / S / D', '前後左右に動く（押している間）'],
     ['トラックパッド 2本指', '視点回転（Shiftで平行移動・ピンチでズーム）'], ['テンキー 1 / 3 / 7（数字キーでも可）', '前面 / 右面 / 上面（Ctrlで反対側）'],
     ['テンキー 5', '透視投影 ↔ 平行投影'], ['テンキー 0', '目線（スタート地点・床+1600mm）'], ['テンキー . / Home', '選択物を表示 / 全体を表示'], ['Shift+`', 'ウォーク（WASD・QE）'],
-    ['選択'], ['左クリック', '選択（Shiftで追加）'], ['左ドラッグ', '矩形選択（Shift追加・Ctrl除外）'], ['A / Alt+A / Ctrl+I', 'すべて / 解除 / 反転'],
-    ['編集'], ['G / R / S', '移動 / 回転 / 拡大縮小 → X・Y・Z で軸制限、Shift+軸で平面、数字で値（mm・°・倍率）'], ['Ctrl（操作中）', 'スナップ切替（ヘッダーの磁石で既定値）'],
+    ['選択'], ['左クリック', '選択（Shiftで追加）'], ['左ドラッグ', '矩形選択（Shift追加・Ctrl除外）'], ['Ctrl+A / Alt+A / Ctrl+I', 'すべて / 解除 / 反転'],
+    ['編集'], ['G / R / Shift+S', '移動 / 回転 / 拡大縮小 → X・Y・Z で軸制限、Shift+軸で平面、数字で値（mm・°・倍率）'], ['Ctrl（操作中）', 'スナップ切替（ヘッダーの磁石で既定値）'],
     ['Shift+D', '複製'], ['X / Delete', '削除'], ['H / Alt+H / Shift+H', '隠す / すべて表示 / 選択以外を隠す'], ['Shift+A', '追加メニュー'], ['Shift+右クリック', '3Dカーソルを置く（壁に置くと画像が壁に掛かる）'],
     ['F2', '名前を変更'], ['Ctrl+Z / Ctrl+Shift+Z', '元に戻す / やり直す'], ['N / T', 'サイドバー / ツールバー'], ['Alt+Z', 'X線'], ['M', '計測ツール'],
     ['ファイル'], ['ドラッグ＆ドロップ', 'glb・gltf・obj・fbx・stl・png・jpg を読み込み'], ['Ctrl+S', 'バックアップ保存（JSON）'],
