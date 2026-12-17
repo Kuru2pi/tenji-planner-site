@@ -298,6 +298,7 @@ let camera = persp;
 
 const clipPlane = new THREE.Plane(new V3(0, 0, -1), 3);
 const CEIL_CUT = 2.5; let ceilMode = false;   // ceiling view: keep only what is above this height
+let ceilingOn = false;   // walking: nothing is cut away, so the ceiling is overhead as in the real room
 const spaceRoot = new THREE.Group(); spaceRoot.name = 'space'; scene.add(spaceRoot);
 const userRoot = new THREE.Group(); userRoot.name = 'user'; scene.add(userRoot);
 const rulerRoot = new THREE.Group(); scene.add(rulerRoot);
@@ -422,7 +423,7 @@ const spaceMaterials = new Set();
 function applyClip() {
   // the ceiling view keeps only what is above CEIL_CUT (wiring, ducts, lights); every other view cuts away the top
   if (ceilMode) clipPlane.set(new V3(0, 0, 1), -CEIL_CUT);
-  else clipPlane.set(new V3(0, 0, -1), planMode ? 1.5 : prefs.clip ? prefs.clipH / 1000 : 1e6); $('clipBtn').classList.toggle('on', prefs.clip); requestRender(); }
+  else clipPlane.set(new V3(0, 0, -1), planMode ? 1.5 : prefs.clip && !ceilingOn ? prefs.clipH / 1000 : 1e6); $('clipBtn').classList.toggle('on', prefs.clip); requestRender(); }
 function applyXray() {
   for (const m of spaceMaterials) {
     m.transparent = prefs.xray || m.userData.origTransparent; m.opacity = prefs.xray ? 0.3 : m.userData.origOpacity;
@@ -2115,21 +2116,39 @@ function applyFacilities() {
 }
 // labels are drawn over everything, so in 3D a label behind a wall is shown faint; the flat plan shows them all plainly
 const facRay = new THREE.Raycaster(), facTo = new V3();
-function cullFacLabels() {
-  for (const g of [facLayer.outlets, facLayer.access]) {
-    if (!g.visible) continue;
-    for (const o of g.children) {
-      if (!o.isCSS2DObject) continue;
-      let behind = false;
-      if (!planMode) {
-        if (camera.isOrthographicCamera) { camera.getWorldDirection(facTo).negate(); facRay.far = 1e4; }
-        else { facTo.subVectors(camera.position, o.position); facRay.far = facTo.length(); facTo.normalize(); }
-        facRay.set(o.position, facTo); facRay.near = o.userData.inside || 0;   // a door's label sits inside the door
-        behind = facRay.intersectObject(spaceRoot, true).some(h => h.object.isMesh && visibleChain(h.object) && clipPlane.distanceToPoint(h.point) >= -1e-4);
-      }
-      o.element.classList.toggle('behind', behind);
-    }
+function cullFacLabel(o) {
+  let behind = false;
+  if (!planMode) {
+    if (camera.isOrthographicCamera) { camera.getWorldDirection(facTo).negate(); facRay.far = 1e4; }
+    else { facTo.subVectors(camera.position, o.position); facRay.far = facTo.length(); facTo.normalize(); }
+    facRay.set(o.position, facTo); facRay.near = o.userData.inside || 0;   // a door's label sits inside the door
+    behind = facRay.intersectObject(spaceRoot, true).some(h => h.object.isMesh && visibleChain(h.object) && clipPlane.distanceToPoint(h.point) >= -1e-4);
   }
+  o.element.classList.toggle('behind', behind);
+}
+// each test is a ray against the whole building, and all of them together took longer than drawing the frame, which made
+// walking and orbiting slow: test the nearest labels first, a few per frame within a small time budget, and go round again
+// while the view keeps changing
+const facCull = { queue: [], view: '', dirty: false, running: false };
+function cullFacLabels() {
+  const c = camera.position, d = camera.getWorldDirection(facTo);
+  const view = [c.x, c.y, c.z, camera.isOrthographicCamera ? d.x + ',' + d.y + ',' + d.z : '', planMode, clipPlane.constant, facLayer.outlets.visible, facLayer.access.visible].join();
+  if (view !== facCull.view) { facCull.view = view; facCull.dirty = true; }
+  if (facCull.dirty && !facCull.running) { facCull.running = true; requestAnimationFrame(cullFacStep); }
+}
+function cullFacStep() {
+  const end = performance.now() + 1.5;
+  do {
+    if (!facCull.queue.length) {
+      if (!facCull.dirty) break;
+      facCull.dirty = false;
+      facCull.queue = [facLayer.outlets, facLayer.access].filter(g => g.visible).flatMap(g => g.children.filter(o => o.isCSS2DObject))
+        .sort((a, b) => b.position.distanceToSquared(camera.position) - a.position.distanceToSquared(camera.position));   // nearest last: popped first
+      if (!facCull.queue.length) break;
+    }
+    cullFacLabel(facCull.queue.pop());
+  } while (performance.now() < end);
+  if (facCull.queue.length || facCull.dirty) requestAnimationFrame(cullFacStep); else facCull.running = false;
 }
 function openFacilities() {
   const pop = $('facPop'); if (!pop.classList.contains('hidden')) return pop.classList.add('hidden');
@@ -2941,13 +2960,14 @@ function enterWalk() {
   Object.assign(nav, { ortho: false, autoOrtho: false, preset: null, pitch: 0, dist: 3 });
   nav.target.set(at.x, at.y, fz + eye).addScaledVector(viewDir(), -nav.dist); updateCamera();
   walk = { keys: new Set(), vel: new V3(), floor: fz, last: performance.now(), look: null };
+  ceilingOn = true; applyClip();
   $('navWalk').classList.add('on'); setHints();
   toast('歩いています：W A S D で歩く／ドラッグで見回す／Esc で終わる', 4000);
   requestAnimationFrame(walkLoop);
 }
 function exitWalk() {
   if (!walk) return;
-  walk = null; $('navWalk').classList.remove('on'); updateCamera(); setHints();
+  walk = null; ceilingOn = false; applyClip(); $('navWalk').classList.remove('on'); updateCamera(); setHints();
 }
 function walkLook(dx, dy) {   // turn on the spot: drag right to turn right, down to look down
   const pos = camera.position.clone();
