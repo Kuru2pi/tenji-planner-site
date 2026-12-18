@@ -124,6 +124,9 @@ body.plan #navGizmo canvas { display: none; }
 .pcur.walking svg { display: none; }
 .pcur.walking i { display: block; }
 .pcur.walking b { left: 12px; top: -10px; }
+/* walking yourself: the others are figures in the space, the name sits above the head */
+.strolling .pcur.walking i { display: none; }
+.strolling .pcur.walking b { left: 0; top: 0; transform: translate(-50%, -100%); }
 
 /* memos: the sharp corner of the pin is the exact spot */
 #notePins { position: absolute; inset: 0; pointer-events: none; z-index: 1; overflow: hidden; }

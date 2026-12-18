@@ -108,7 +108,7 @@ function connectCloud() {
   const ps = new EventSource(roomURL('presence'));
   const pApply = (path, data) => {
     const seg = path.split('/').filter(Boolean);
-    if (seg[1] === 'c') return movePeerCursor(seg[0], data);   // someone's pointer moved: no panels, no 3D redraw
+    if (seg[1] === 'c') { const p = presence.get(seg[0]); if (p) p.c = data; return movePeerCursor(seg[0], data); }   // someone's pointer moved: no panels, no 3D redraw
     if (!seg.length) { presence.clear(); for (const [k, v] of Object.entries(data || {})) presence.set(k, v); }
     else if (data == null) presence.delete(seg[0]); else presence.set(seg[0], seg.length === 1 ? data : { ...presence.get(seg[0]), [seg[1]]: data });
     refreshPeers();
@@ -209,7 +209,11 @@ function sendPresence(now) {
   if (LOCAL) return;
   clearTimeout(presenceTimer);
   if (CLOUD) {
-    const put = () => fetch(roomURL('presence/' + me.id), { method: 'PUT', body: JSON.stringify({ name: prefs.name || 'ゲスト', color: prefs.color || '#888', sel: [...selected], t: Date.now() }) }).catch(() => {});
+    const put = () => {
+      const c = strolling() ? roundPoint(myPoint()) : undefined;
+      return fetch(roomURL('presence/' + me.id), { method: 'PUT', body: JSON.stringify({ name: prefs.name || 'ゲスト', color: prefs.color || '#888', sel: [...selected], t: Date.now(), c }) })
+        .then(() => { if (c ? curSent !== JSON.stringify(c) : strolling()) { curSent = ''; curWalk = !!c; shareCursor(); } }).catch(() => {});   // moved on meanwhile: say where again
+    };
     if (now) put(); else presenceTimer = setTimeout(put, 150);
     return;
   }
@@ -3931,10 +3935,10 @@ function helpDialog() {
 // =====================================================================
 // Other people's cursors (shared rooms): where everyone is pointing, as a point in the space, so it is the same spot from any view
 // =====================================================================
-// rooms/{room}/presence/{id}/c = [x, y, z] in metres; [x, y, z, 1] = walking, standing there. Never part of the layout, undo or backups.
-// Drawn as HTML over the canvas: a moving cursor does not redraw the 3D view.
+// rooms/{room}/presence/{id}/c = [x, y, z] in metres; [x, y, z, 1, yaw] = walking, standing there and facing yaw. Never part of the layout, undo or backups.
+// Drawn as HTML over the canvas: a moving cursor does not redraw the 3D view. Only while you walk yourself do the others who walk stand there as figures.
 const CUR_MS = 150, CUR_FADE = 5000, CUR_GONE = 15000;   // at most one position per 150 ms; faint after 5 s without moving, gone after 15 s
-let myPointer = null, curTimer = null, curLast = 0, curSent = '', curBusy = false;
+let myPointer = null, curTimer = null, curLast = 0, curSent = '', curBusy = false, curWalk = false;
 canvas.addEventListener('pointermove', e => { myPointer = { clientX: e.clientX, clientY: e.clientY }; shareCursor(); });
 canvas.addEventListener('pointerup', () => shareCursor());
 canvas.addEventListener('pointerleave', () => { myPointer = null; });
@@ -3942,9 +3946,10 @@ function shareCursor() {   // function declaration: updateCamera() calls it whil
   if (!CLOUD || peers.length < 2 || curTimer || curBusy) return;   // nobody else here: send nothing
   curTimer = setTimeout(sendCursor, Math.max(0, curLast + CUR_MS * Math.max(1, peers.length / 8) - performance.now()));   // more people, fewer positions each
 }
+const strolling = () => !!walk || (sim.follow && !!sim.fwd);   // fwd: the ride has put the camera on the route
+const roundPoint = p => p.map(v => Math.round(v * 1000) / 1000);
 function myPoint() {
-  if (walk) return [camera.position.x, camera.position.y, walk.floor, 1];
-  if (sim.follow) return [camera.position.x, camera.position.y, camera.position.z - prefs.eye / 1000, 1];
+  if (strolling()) return [camera.position.x, camera.position.y, walk ? walk.floor : camera.position.z - prefs.eye / 1000, 1, Math.round(Math.atan2(-Math.sin(nav.yaw), -Math.cos(nav.yaw)) * 20) / 20];
   if (!myPointer || drag?.viewDrag || ['orbit', 'pan', 'zoom'].includes(drag?.kind)) return null;   // turning the view is not pointing
   const hit = planMode ? null : raycastAll(myPointer), p = hit ? hit.point : ceilMode ? null : groundPoint(myPointer, SPAWN.z);
   if (!p || p.x < BUILDING.min.x - 30 || p.x > BUILDING.max.x + 30 || p.y < BUILDING.min.y - 30 || p.y > BUILDING.max.y + 30) return null;   // the sky, or ground far outside
@@ -3952,9 +3957,9 @@ function myPoint() {
 }
 async function sendCursor() {
   curTimer = null;
-  const p = myPoint(); if (!p) return;
-  const body = JSON.stringify(p.map(v => Math.round(v * 1000) / 1000)); if (body === curSent) return;
-  curBusy = true; curLast = performance.now(); curSent = body;   // one request at a time, so positions never arrive out of order
+  const p = myPoint(); if (!p && !curWalk) return;
+  const body = p ? JSON.stringify(roundPoint(p)) : 'null'; if (body === curSent) return;   // null = stopped walking and not pointing at anything
+  curBusy = true; curLast = performance.now(); curSent = body; curWalk = !!p?.[3];   // one request at a time, so positions never arrive out of order
   try {
     // a POST with the method in the URL is a "simple" request: no CORS preflight for every position
     const r = await fetch(roomURL('presence/' + me.id + '/c') + '?x-http-method-override=PUT&print=silent', { method: 'POST', body });
@@ -3966,45 +3971,85 @@ async function sendCursor() {
 const peerCur = new Map(), curV = new V3();   // id -> { el, from, to, pos, t0, dur, on }
 const curLayer = document.createElement('div'); curLayer.id = 'peerCursors'; curLayer.setAttribute('aria-hidden', 'true'); $('labels').after(curLayer);
 let curFrame = 0;
+// A plain standing figure, 1.7 m, like the people in an architect's model: narrower from the side, with a nose on the side they are looking to.
+const people = new THREE.Group(); people.visible = false; scene.add(people);
+const bodyGeo = new THREE.LatheGeometry([[0, 0], [0.12, 0], [0.17, 0.85], [0.155, 1.05], [0.21, 1.3], [0.19, 1.39], [0.06, 1.45], [0.06, 1.5]].map(p => new THREE.Vector2(...p)), 24).rotateX(Math.PI / 2).scale(0.62, 1, 1);
+const headGeo = new THREE.SphereGeometry(0.11, 20, 14).translate(0, 0, 1.59), faceGeo = new THREE.SphereGeometry(0.028, 10, 8).translate(0.115, 0, 1.58);
+function makePerson() {
+  const g = new THREE.Group(), mat = new THREE.MeshStandardMaterial({ roughness: 0.7 });
+  g.add(...[bodyGeo, headGeo, faceGeo].map(geo => new THREE.Mesh(geo, mat))); people.add(g); return g;
+}
+const viewFrustum = new THREE.Frustum(), personBall = new THREE.Sphere(new V3(), 1.2);
+function personInView(k) {
+  viewFrustum.setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+  personBall.center.copy(k.pos).z += 0.85; return viewFrustum.intersectsSphere(personBall);
+}
+function posePeople() {   // just before every redraw
+  people.visible = strolling(); curLayer.classList.toggle('strolling', people.visible);
+  if (people.visible) for (const k of peerCur.values()) if (k.person) {
+    k.person.visible = k.on && k.walking && Math.hypot(k.pos.x - camera.position.x, k.pos.y - camera.position.y) > 0.45;   // not the one whose place you are standing in
+    k.person.position.copy(k.pos); k.person.rotation.z = k.yaw;
+  }
+}
 function movePeerCursor(id, c) {
-  const peer = id !== me.id && peers.find(p => p.id === id);
-  if (!peer || !Array.isArray(c) || ![c[0], c[1], c[2]].every(Number.isFinite)) return;
+  const peer = id !== me.id && peers.find(p => p.id === id); if (!peer) return;
   let k = peerCur.get(id);
+  if (!Array.isArray(c) || ![c[0], c[1], c[2]].every(Number.isFinite)) {   // stopped walking
+    if (k?.walking && k.on) { k.on = false; k.el.classList.add('off'); if (strolling()) requestRender(); }
+    return;
+  }
   if (!k) {
     const el = document.createElement('div'); el.className = 'pcur';
     el.innerHTML = '<svg viewBox="0 0 20 20"><path d="M2 2l5.6 15.2 2.3-6.5 6.6-2.2z"/></svg><i></i><b></b>';
-    curLayer.append(el); peerCur.set(id, k = { el, from: new V3(), to: new V3(), pos: new V3(), t0: 0, dur: 1, on: false }); dressPeerCursor(k, peer);
+    curLayer.append(el); peerCur.set(id, k = { el, from: new V3(), to: new V3(), pos: new V3(), yaw: 0, t0: 0, dur: 1, on: false }); dressPeerCursor(k, peer);
   }
   const now = performance.now(), walking = !!c[3], gap = now - k.t0;
   k.to.set(c[0], c[1], c[2]);
-  if (!k.on || k.walking !== walking) k.pos.copy(k.to);   // appears on the spot instead of flying in
+  if (walking && !k.person) { k.person = makePerson(); dressPeerCursor(k, peer); }
+  const yaw = Number.isFinite(c[4]) ? c[4] : k.yaw, jump = !k.on || k.walking !== walking;
+  if (jump) { k.pos.copy(k.to); k.yaw = yaw; if (strolling()) requestRender(); }   // appears on the spot instead of flying in
+  k.yaw0 = k.yaw; k.turn = Math.atan2(Math.sin(yaw - k.yaw), Math.cos(yaw - k.yaw)); k.last = String(c); k.still = false;   // turn the short way round
   k.from.copy(k.pos); k.t0 = now; k.dur = gap < 1500 ? Math.max(100, gap * 1.1) : CUR_MS;   // glide until about when the next position is due
   k.walking = walking; k.on = true; k.el.classList.toggle('walking', walking); k.el.classList.remove('faint', 'off');
   clearTimeout(k.timer);
-  k.timer = setTimeout(() => { k.el.classList.add('faint'); k.timer = setTimeout(() => { k.on = false; k.el.classList.add('off'); }, CUR_GONE - CUR_FADE); }, CUR_FADE);
+  if (!walking) k.timer = setTimeout(() => { k.el.classList.add('faint'); k.timer = setTimeout(() => { k.on = false; k.el.classList.add('off'); }, CUR_GONE - CUR_FADE); }, CUR_FADE);
   if (!curFrame) curFrame = requestAnimationFrame(glidePeerCursors);
 }
 function glidePeerCursors() {   // runs only while a cursor is between two positions
-  const now = performance.now(); let moving = false; curFrame = 0;
-  for (const k of peerCur.values()) if (k.on) { const f = Math.min(1, (now - k.t0) / k.dur); k.pos.lerpVectors(k.from, k.to, f); if (f < 1) moving = true; }
+  const now = performance.now(), figures = strolling(); let moving = false; curFrame = 0;
+  for (const k of peerCur.values()) if (k.on && !k.still) {
+    const f = Math.min(1, (now - k.t0) / k.dur); k.pos.lerpVectors(k.from, k.to, f); k.yaw = k.yaw0 + k.turn * f;
+    if (f < 1) moving = true; else k.still = true;
+    if (figures && k.walking && personInView(k)) requestRender();   // the one case where someone else's movement redraws the 3D view
+  }
   placePeerCursors();
   if (moving) curFrame = requestAnimationFrame(glidePeerCursors);
 }
 function placePeerCursors() {   // also after every redraw, so they stay on their spot when the view turns
   for (const k of peerCur.values()) {
     if (!k.on) continue;
-    curV.copy(k.pos).project(camera);
-    const seen = curV.z < 1 && Math.abs(curV.x) < 1.2 && Math.abs(curV.y) < 1.2;
+    curV.copy(k.pos); if (people.visible && k.walking) curV.z += 1.78;   // the name goes above the figure's head
+    curV.project(camera);
+    const seen = !(people.visible && k.walking && !k.person.visible) && curV.z < 1 && Math.abs(curV.x) < 1.2 && Math.abs(curV.y) < 1.2;
     k.el.style.visibility = seen ? '' : 'hidden';
     if (seen) k.el.style.transform = `translate(${((curV.x + 1) / 2 * viewSize.w).toFixed(1)}px,${((1 - curV.y) / 2 * viewSize.h).toFixed(1)}px)`;
   }
 }
-function dressPeerCursor(k, p) { k.el.style.setProperty('--c', p.color || '#888'); k.el.lastChild.textContent = p.name || 'ゲスト'; }
+function dressPeerCursor(k, p) { k.el.style.setProperty('--c', p.color || '#888'); k.el.lastChild.textContent = p.name || 'ゲスト'; k.person?.children[0].material.color.set(p.color || '#888888'); }
 function syncPeerCursors() {   // people who left take their cursor with them
   for (const [id, k] of peerCur) {
     const p = peers.find(p => p.id === id);
-    if (p) dressPeerCursor(k, p); else { clearTimeout(k.timer); k.el.remove(); peerCur.delete(id); }
+    if (p) dressPeerCursor(k, p);
+    else {
+      clearTimeout(k.timer); k.el.remove(); peerCur.delete(id);
+      if (k.person) { k.person.children[0].material.dispose(); k.person.removeFromParent(); if (strolling()) requestRender(); }
+    }
   }
+  for (const { id } of peers) {   // whoever is walking stays on show even while standing still
+    const c = presence.get(id)?.c, k = peerCur.get(id);
+    if (c?.[3] ? !k?.on || k.last !== String(c) : k?.walking) movePeerCursor(id, c);
+  }
+  if (strolling()) shareCursor();   // someone may have just come in
 }
 
 // =====================================================================
@@ -4118,7 +4163,7 @@ function render(force) {
   const px = p => (nav.ortho ? (ortho.top - ortho.bottom) : 2 * camera.position.distanceTo(p) * Math.tan(persp.fov * DEG / 2)) / viewport.clientHeight;
   for (const g of [...rulerObjs.values(), tempRuler].filter(Boolean)) for (const d of [g.userData.da, g.userData.db]) d.scale.setScalar(px(d.getWorldPosition(tmpV)) * 3.5);
   sky.position.copy(camera.position);
-  composer.render(); cullFacLabels(); labelRenderer.render(scene, camera); updateCursorEl(); placePeerCursors(); placeNotes(); drawGizmo();
+  posePeople(); composer.render(); cullFacLabels(); labelRenderer.render(scene, camera); updateCursorEl(); placePeerCursors(); placeNotes(); drawGizmo();
 }
 renderer.setAnimationLoop(() => render());
 
