@@ -24,6 +24,7 @@ THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
 THREE.Mesh.prototype.raycast = acceleratedRaycast;
 
+const VERSION = '29（2026-12-18）';   // written by build_standalone.py: the number of the commit and the day
 const V3 = THREE.Vector3;
 const $ = id => document.getElementById(id);
 const DEG = Math.PI / 180;
@@ -457,7 +458,45 @@ async function loadSpaceBuffer() {
   }
   const r = await fetch('space.glb'); if (!r.ok) throw new Error(r.status); return r.arrayBuffer();
 }
+// Parts missing from the model, where one looked out into the open: the store's doorway, the toilets and the sink corner, the wall behind the
+// corridor's aluminium slats, the back of the reception, gaps where walls should meet, and two pieces of floor.
+// [name, the wall whose surface it takes or a colour, u from, to, v from, to, height from, to], plan metres as in VENUE, placed from the venue's drawing (2026).
+const SPACE_FILL = [
+  ['倉庫の扉', '#aeaca6', 102.57, 102.65, 14.76, 17.67, 0, 2.5],
+  ['倉庫の扉の上', 'Cube_(13)', 102.56, 102.9, 14.76, 17.67, 2.5, 4.79],
+  ['トイレの壁', 'Cube_(14)', 91.95, 95.5, 19.37, 22.6],
+  ['給湯コーナーの奥の壁', 'Cube_(24)', 90.45, 92, 22.17, 22.6],
+  ['受付の裏の壁', 'Cube_(7)', 78.1, 79.65, 8.34, 8.74],
+  ['通路の壁の裏', '#4c4b48', -0.05, 59.85, -0.4, 0.02],
+  ...[   // gaps of 1 to 14 cm between walls; each piece sits a little behind the wall faces
+    ['Cube_(2)', 3.5, 3.7, 7.69, 8.9], ['Cube_(3)', 17.95, 18.15, 7.69, 8.9], ['Cube_(5)', 36, 36.2, 7.69, 8.9], ['Cube_(6)', 39.6, 39.8, 7.69, 8.9],
+    ['Cube_(6)', 55.8, 56.05, 8.83, 9.2], ['Cube_(33)001', 62.4, 62.6, 8.7, 8.85], ['Cube_(7)', 79.42, 79.65, 8, 8.4], ['Cube_(25)', 83.76, 83.96, 7.04, 7.4],
+    ['Cube_(4)', 59.8, 60.02, -0.4, -0.012], ['Cube_(9)', 74.6, 75, -0.4, -0.012], ['Cube_(9)', 89.4, 89.8, -0.4, -0.012], ['Cube_(11)', 89.64, 89.9, 3.5, 3.9],
+    ['Cube_(23)', 81.2, 81.5, 17.7, 17.985], ['Cube_(24)', 81, 81.36, 22, 22.6], ['Cube_(14)', 95.39, 95.6, 19.1, 19.5], ['Cube_(21)', 99.4, 99.575, 19, 19.6],
+    ['Cube_(14)', 102.56, 102.9, 19.1, 19.5],
+  ].map((g, i) => ['壁の継ぎ目 ' + (i + 1), ...g]),
+  ['給湯コーナーの床', 'concrete', 90.56, 91.95, 19.4, 22.17, 0, 0.09],
+  ['トイレの前の床', 'concrete', 90.56, 95.45, 19.25, 19.4, 0, 0.09],
+  ['倉庫の手前の床', 'concrete', 99.56, 102.56, 18.25, 19.25, 0, 0.09],
+  ['通路の端の床', 'tile', 0.01, 0.21, 5.85, 7.65, 0, 0.03],
+];
+function fillSpace(scene) {
+  const plain = {}, floors = { concrete: ['展示床（コンクリート）', 4], tile: ['通路床（タイル）', 2.4] };   // material name, metres per repeat of its pattern
+  scene.traverse(o => { for (const f of Object.values(floors)) if (o.material?.name === f[0]) f.mat = o.material; });
+  for (const [name, like, u0, u1, v0, v1, h0 = -0.01, h1 = 4.79] of SPACE_FILL) {
+    const floor = floors[like], geo = new THREE.BoxGeometry(v1 - v0, h1 - h0, u1 - u0);
+    const mat = floor ? floor.mat : like[0] === '#' ? plain[like] ??= new THREE.MeshStandardMaterial({ color: like, roughness: 0.9 }) : scene.getObjectByName(like)?.material;
+    if (!mat) continue;
+    const m = new THREE.Mesh(geo, mat); m.name = name; m.position.set(15.05 - (v0 + v1) / 2, (h0 + h1) / 2, (u0 + u1) / 2 - 43.96);   // the file's axes: Y up
+    if (floor) {   // the pattern runs on from the floor around it
+      const p = geo.attributes.position, uv = geo.attributes.uv; m.userData.tenji_role = 'floor';
+      for (let i = 0; i < p.count; i++) uv.setXY(i, (p.getX(i) + m.position.x) / floor[1], (p.getZ(i) + m.position.z) / floor[1] + 1);
+    }
+    scene.add(m);
+  }
+}
 loadSpaceBuffer().then(buf => gltfLoader.parseAsync(buf, '')).then(gltf => {
+  fillSpace(gltf.scene);
   const nodes = [...gltf.scene.children];
   for (const n of nodes) {
     n.updateMatrix();
@@ -922,6 +961,7 @@ const VENUE = {
     { name: '入口', u: [58.5, 67.5], v: [5.0, 9.6] },
     { name: '受付', u: [66.5, 81.5], v: [6.0, 9.6] },
     { name: '倉庫', u: [101.3, 140], v: [-5, 30] },
+    { name: '給湯コーナー', u: [90.5, 92], v: [19.2, 22.3] },
   ],
   avoid: [                                                  // only when nothing else is left
     { name: 'カフェ', u: [63, 74.5], v: [-1, 6.6] },
@@ -1978,7 +2018,11 @@ const FACILITIES = {
     // gallery: concrete and ALC (tape), plasterboard by the stairs and the store (screws), wood wool at reception (screws)
     ['tape', 's', [[60.01, 0], [89.62, 0]]],         // from the hall on
     ['tape', 'w', [[89.54, 19.37], [89.54, 22.17]]],
-    ['tape', 'n', [[89.54, 19.37], [95.38, 19.37]]], // front of the sink corner and toilets (the model only has the sink's side wall)
+    ['tape', 'n', [[89.54, 19.37], [90.54, 19.37]]], // the sink corner, open to the room, and the front of the toilets
+    ['tape', 'e', [[90.54, 19.37], [90.54, 22.17]]],
+    ['tape', 'n', [[90.54, 22.17], [91.95, 22.17]]],
+    ['tape', 'w', [[91.95, 19.37], [91.95, 22.17]]],
+    ['tape', 'n', [[91.95, 19.37], [95.38, 19.37]]],
     ['screw', 'w', [[89.62, 0], [89.62, 4.69]]],
     ['screw', 's', [[89.62, 4.69], [91.2, 4.69]]],
     ['tape', 's', [[91.2, 4.69], [99.57, 4.69]]],
@@ -2000,7 +2044,7 @@ const FACILITIES = {
   // [u, v, side, sockets]: corridor 6 places (both ends of each fixed wall), gallery 8 places (6 sockets at the sinks)
   outlets: [[3.77, 7.67, 'n', 2], [17.9, 7.67, 'n', 2], [21.8, 7.67, 'n', 2], [35.9, 7.67, 'n', 2], [39.85, 7.67, 'n', 2], [55.8, 7.67, 'n', 2],
     [83.49, 0, 's', 2], [88.45, 0, 's', 2], [98.47, 4.69, 's', 2], [83.99, 9.4, 'e', 2], [83.99, 17.11, 'e', 2], [92.52, 19.37, 'n', 2],
-    [100.59, 19.25, 'n', 2], [91.2, 20.65, 'n', 6]],
+    [100.59, 19.25, 'n', 2], [91.2, 22.17, 'n', 6]],
   // the corridor's outlets share two 20 A circuits: the two by entrance 1, and the other four. [from u, to u, v, label at u]
   circuits: [[39.85, 55.8, 7.0, 47.8], [3.77, 35.9, 7.0, 10.8]],
   // doors and entrances [u, v, z, name]; the places a trolley must reach from reception; reception is off limits
@@ -2026,7 +2070,7 @@ const FAC_LAYERS = ['outlets', 'walls', 'rails', 'access'];
 prefs.fac ??= {};
 const facRoot = new THREE.Group(); facRoot.name = 'facilities'; scene.add(facRoot);
 const outletRoot = new THREE.Group(); outletRoot.name = 'outlets'; scene.add(outletRoot);
-// once the room is loaded: an outlet whose wall is not in the model (the sink corner) keeps its dot but gets no plate in mid-air
+// once the room is loaded: an outlet whose wall is not there (removed in the list) keeps its dot but gets no plate in mid-air
 function seatOutlets() {
   spaceRoot.updateMatrixWorld(true);
   const rc = new THREE.Raycaster(); rc.far = 0.45;
@@ -3245,6 +3289,8 @@ const moreMenu = () => [
     : [{ label: 'バックアップを保存（JSON）', shortcut: 'Ctrl S', action: saveBackup }, { label: 'バックアップから復元…', action: () => $('jsonIn').click() }, { label: '配置一覧をCSVで書き出し', action: exportCSV }]),
   '-',
   { label: 'キー操作の一覧', action: helpDialog },
+  '-',
+  { head: 'バージョン ' + VERSION },
 ];
 $('listBtn').onclick = () => { $('leftCol').classList.toggle('hidden'); $('rosterCol').classList.add('hidden'); $('rosterBtn').classList.remove('on'); renderOutliner(); };
 $('moreBtn').onclick = () => { const r = $('moreBtn').getBoundingClientRect(); openMenu(moreMenu(), r.right - 240, r.bottom + 4); };
@@ -3979,6 +4025,8 @@ function makePerson() {
   const g = new THREE.Group(), mat = new THREE.MeshStandardMaterial({ roughness: 0.7 });
   g.add(...[bodyGeo, headGeo, faceGeo].map(geo => new THREE.Mesh(geo, mat))); people.add(g); return g;
 }
+const FIGURES = 10; let figureReach = Infinity;   // only the nearest ten are drawn; reach² = how far away the last of them stands
+const fromMe = k => (k.pos.x - camera.position.x) ** 2 + (k.pos.y - camera.position.y) ** 2;
 const viewFrustum = new THREE.Frustum(), personBall = new THREE.Sphere(new V3(), 1.2);
 function personInView(k) {
   viewFrustum.setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
@@ -3986,10 +4034,10 @@ function personInView(k) {
 }
 function posePeople() {   // just before every redraw
   people.visible = strolling(); curLayer.classList.toggle('strolling', people.visible);
-  if (people.visible) for (const k of peerCur.values()) if (k.person) {
-    k.person.visible = k.on && k.walking && Math.hypot(k.pos.x - camera.position.x, k.pos.y - camera.position.y) > 0.45;   // not the one whose place you are standing in
-    k.person.position.copy(k.pos); k.person.rotation.z = k.yaw;
-  }
+  if (!people.visible) return;
+  const all = [...peerCur.values()].filter(k => k.person), near = all.filter(k => k.on && k.walking && fromMe(k) > 0.2).sort((a, b) => fromMe(a) - fromMe(b)).slice(0, FIGURES);   // not the one whose place you are standing in
+  figureReach = near.length < FIGURES ? Infinity : fromMe(near[FIGURES - 1]);
+  for (const k of all) { k.person.visible = near.includes(k); k.person.position.copy(k.pos); k.person.rotation.z = k.yaw; }
 }
 function movePeerCursor(id, c) {
   const peer = id !== me.id && peers.find(p => p.id === id); if (!peer) return;
@@ -4020,7 +4068,7 @@ function glidePeerCursors() {   // runs only while a cursor is between two posit
   for (const k of peerCur.values()) if (k.on && !k.still) {
     const f = Math.min(1, (now - k.t0) / k.dur); k.pos.lerpVectors(k.from, k.to, f); k.yaw = k.yaw0 + k.turn * f;
     if (f < 1) moving = true; else k.still = true;
-    if (figures && k.walking && personInView(k)) requestRender();   // the one case where someone else's movement redraws the 3D view
+    if (figures && k.walking && (k.person.visible || fromMe(k) < figureReach) && personInView(k)) requestRender();   // the one case where someone else's movement redraws the 3D view
   }
   placePeerCursors();
   if (moving) curFrame = requestAnimationFrame(glidePeerCursors);
