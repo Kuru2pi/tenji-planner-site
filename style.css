@@ -113,6 +113,18 @@ body.plan #navGizmo canvas { display: none; }
 .rlbl small { display: block; font-weight: 400; font-size: 10px; color: var(--muted); }
 .rlbl.sel { box-shadow: 0 0 0 2px var(--accent); }
 
+/* other people's cursors: the arrow tip (or, for someone walking, the dot) is the exact spot */
+#peerCursors { position: absolute; inset: 0; pointer-events: none; z-index: 1; overflow: hidden; }
+.pcur { position: absolute; left: 0; top: 0; transition: opacity .4s; will-change: transform; }
+.pcur.faint { opacity: .35; }
+.pcur.off { opacity: 0; }
+.pcur svg { position: absolute; left: -2px; top: -2px; width: 20px; height: 20px; fill: var(--c); stroke: #fff; stroke-width: 1.5; stroke-linejoin: round; overflow: visible; }
+.pcur i { display: none; position: absolute; left: -8px; top: -8px; width: 16px; height: 16px; border-radius: 50%; background-color: var(--c); border: 2px solid #fff; }
+.pcur b { position: absolute; left: 13px; top: 15px; max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 7px; border-radius: 6px; background-color: var(--c); color: #222; font-size: 12px; line-height: 1.4; font-weight: 600; }
+.pcur.walking svg { display: none; }
+.pcur.walking i { display: block; }
+.pcur.walking b { left: 12px; top: -10px; }
+
 /* ---------- selection card ---------- */
 .card { position: absolute; right: 14px; top: 14px; width: 312px; max-height: calc(100% - 90px); overflow-y: auto; background: var(--glass); backdrop-filter: blur(10px); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); z-index: 5; }
 #rightBody { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 10px; }

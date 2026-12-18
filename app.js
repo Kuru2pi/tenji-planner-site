@@ -108,6 +108,7 @@ function connectCloud() {
   const ps = new EventSource(roomURL('presence'));
   const pApply = (path, data) => {
     const seg = path.split('/').filter(Boolean);
+    if (seg[1] === 'c') return movePeerCursor(seg[0], data);   // someone's pointer moved: no panels, no 3D redraw
     if (!seg.length) { presence.clear(); for (const [k, v] of Object.entries(data || {})) presence.set(k, v); }
     else if (data == null) presence.delete(seg[0]); else presence.set(seg[0], seg.length === 1 ? data : { ...presence.get(seg[0]), [seg[1]]: data });
     refreshPeers();
@@ -116,7 +117,9 @@ function connectCloud() {
   ps.addEventListener('patch', e => { const d = JSON.parse(e.data); for (const [k, v] of Object.entries(d.data || {})) pApply(d.path.replace(/\/$/, '') + '/' + k, v); });
   setInterval(() => { sendPresence(true); refreshPeers(); }, 20000);
   if (readJSON(sessionStorage, 'planner-show-link')) { sessionStorage.removeItem('planner-show-link'); setTimeout(shareLinkDialog, 600); }
-  addEventListener('pagehide', () => fetch(roomURL('presence/' + me.id), { method: 'DELETE', keepalive: true }));
+  addEventListener('pagehide', () => {   // leaving: a plain POST needs no CORS preflight, so it still gets out while the tab closes
+    clearTimeout(curTimer); fetch(roomURL('presence/' + me.id) + '?x-http-method-override=DELETE', { method: 'POST', keepalive: true }).catch(() => {});
+  });
   sendPresence(true);
 }
 // make a shared room from what is on screen now, then open it (the link is the key: whoever has it can edit)
@@ -148,7 +151,7 @@ function refreshPeers() {
   const now = Date.now();
   peers = [...presence.entries()].filter(([id, p]) => id === me.id || now - (p.t || 0) < 60000).map(([id, p]) => ({ id, name: p.name, color: p.color, sel: p.sel || [] }));
   if (!peers.some(p => p.id === me.id)) peers.unshift({ id: me.id, name: prefs.name || 'ゲスト', color: prefs.color || '#888', sel: [...selected] });
-  renderPeers(); updateRemoteSelection();
+  renderPeers(); updateRemoteSelection(); syncPeerCursors();
 }
 function connect() {
   if (CLOUD) return connectCloud();
@@ -331,8 +334,9 @@ tc.setSize(0.9); scene.add(tc);
 
 let needsRender = true;
 const requestRender = () => { needsRender = true; };
+const viewSize = { w: 1, h: 1 };
 function resize() {
-  const w = viewport.clientWidth, h = viewport.clientHeight;
+  const w = viewport.clientWidth, h = viewport.clientHeight; viewSize.w = w; viewSize.h = h;
   renderer.setSize(w, h); composer.setSize(w, h); labelRenderer.setSize(w, h);
   outlineSel.setSize(w, h); outlineAct.setSize(w, h);
   updateCamera();
@@ -356,7 +360,7 @@ function updateCamera() {
   const cam = nav.ortho ? ortho : persp;
   if (cam !== camera) { camera = cam; renderPass.camera = cam; outlineSel.renderCamera = cam; outlineAct.renderCamera = cam; tc.camera = cam; }
   camera.updateMatrixWorld();
-  updateViewInfo(); requestRender();
+  updateViewInfo(); requestRender(); shareCursor();
 }
 const camRight = () => new V3().setFromMatrixColumn(camera.matrixWorld, 0);
 const camUp = () => new V3().setFromMatrixColumn(camera.matrixWorld, 1);
@@ -3917,6 +3921,85 @@ function helpDialog() {
 }
 
 // =====================================================================
+// Other people's cursors (shared rooms): where everyone is pointing, as a point in the space, so it is the same spot from any view
+// =====================================================================
+// rooms/{room}/presence/{id}/c = [x, y, z] in metres; [x, y, z, 1] = walking, standing there. Never part of the layout, undo or backups.
+// Drawn as HTML over the canvas: a moving cursor does not redraw the 3D view.
+const CUR_MS = 150, CUR_FADE = 5000, CUR_GONE = 15000;   // at most one position per 150 ms; faint after 5 s without moving, gone after 15 s
+let myPointer = null, curTimer = null, curLast = 0, curSent = '', curBusy = false;
+canvas.addEventListener('pointermove', e => { myPointer = { clientX: e.clientX, clientY: e.clientY }; shareCursor(); });
+canvas.addEventListener('pointerup', () => shareCursor());
+canvas.addEventListener('pointerleave', () => { myPointer = null; });
+function shareCursor() {   // function declaration: updateCamera() calls it while the page is still starting
+  if (!CLOUD || peers.length < 2 || curTimer || curBusy) return;   // nobody else here: send nothing
+  curTimer = setTimeout(sendCursor, Math.max(0, curLast + CUR_MS * Math.max(1, peers.length / 8) - performance.now()));   // more people, fewer positions each
+}
+function myPoint() {
+  if (walk) return [camera.position.x, camera.position.y, walk.floor, 1];
+  if (sim.follow) return [camera.position.x, camera.position.y, camera.position.z - prefs.eye / 1000, 1];
+  if (!myPointer || drag?.viewDrag || ['orbit', 'pan', 'zoom'].includes(drag?.kind)) return null;   // turning the view is not pointing
+  const hit = planMode ? null : raycastAll(myPointer), p = hit ? hit.point : ceilMode ? null : groundPoint(myPointer, SPAWN.z);
+  if (!p || p.x < BUILDING.min.x - 30 || p.x > BUILDING.max.x + 30 || p.y < BUILDING.min.y - 30 || p.y > BUILDING.max.y + 30) return null;   // the sky, or ground far outside
+  return [p.x, p.y, planMode ? supportZ(p.x, p.y, 1.5, null, true) ?? p.z : p.z];
+}
+async function sendCursor() {
+  curTimer = null;
+  const p = myPoint(); if (!p) return;
+  const body = JSON.stringify(p.map(v => Math.round(v * 1000) / 1000)); if (body === curSent) return;
+  curBusy = true; curLast = performance.now(); curSent = body;   // one request at a time, so positions never arrive out of order
+  try {
+    // a POST with the method in the URL is a "simple" request: no CORS preflight for every position
+    const r = await fetch(roomURL('presence/' + me.id + '/c') + '?x-http-method-override=PUT&print=silent', { method: 'POST', body });
+    if (!r.ok) throw new Error(r.status);
+  } catch { curLast = performance.now() + 10000; }   // offline or refused: try again in a while
+  curBusy = false; shareCursor();   // whatever moved in the meantime
+}
+
+const peerCur = new Map(), curV = new V3();   // id -> { el, from, to, pos, t0, dur, on }
+const curLayer = document.createElement('div'); curLayer.id = 'peerCursors'; curLayer.setAttribute('aria-hidden', 'true'); $('labels').after(curLayer);
+let curFrame = 0;
+function movePeerCursor(id, c) {
+  const peer = id !== me.id && peers.find(p => p.id === id);
+  if (!peer || !Array.isArray(c) || ![c[0], c[1], c[2]].every(Number.isFinite)) return;
+  let k = peerCur.get(id);
+  if (!k) {
+    const el = document.createElement('div'); el.className = 'pcur';
+    el.innerHTML = '<svg viewBox="0 0 20 20"><path d="M2 2l5.6 15.2 2.3-6.5 6.6-2.2z"/></svg><i></i><b></b>';
+    curLayer.append(el); peerCur.set(id, k = { el, from: new V3(), to: new V3(), pos: new V3(), t0: 0, dur: 1, on: false }); dressPeerCursor(k, peer);
+  }
+  const now = performance.now(), walking = !!c[3], gap = now - k.t0;
+  k.to.set(c[0], c[1], c[2]);
+  if (!k.on || k.walking !== walking) k.pos.copy(k.to);   // appears on the spot instead of flying in
+  k.from.copy(k.pos); k.t0 = now; k.dur = gap < 1500 ? Math.max(100, gap * 1.1) : CUR_MS;   // glide until about when the next position is due
+  k.walking = walking; k.on = true; k.el.classList.toggle('walking', walking); k.el.classList.remove('faint', 'off');
+  clearTimeout(k.timer);
+  k.timer = setTimeout(() => { k.el.classList.add('faint'); k.timer = setTimeout(() => { k.on = false; k.el.classList.add('off'); }, CUR_GONE - CUR_FADE); }, CUR_FADE);
+  if (!curFrame) curFrame = requestAnimationFrame(glidePeerCursors);
+}
+function glidePeerCursors() {   // runs only while a cursor is between two positions
+  const now = performance.now(); let moving = false; curFrame = 0;
+  for (const k of peerCur.values()) if (k.on) { const f = Math.min(1, (now - k.t0) / k.dur); k.pos.lerpVectors(k.from, k.to, f); if (f < 1) moving = true; }
+  placePeerCursors();
+  if (moving) curFrame = requestAnimationFrame(glidePeerCursors);
+}
+function placePeerCursors() {   // also after every redraw, so they stay on their spot when the view turns
+  for (const k of peerCur.values()) {
+    if (!k.on) continue;
+    curV.copy(k.pos).project(camera);
+    const seen = curV.z < 1 && Math.abs(curV.x) < 1.2 && Math.abs(curV.y) < 1.2;
+    k.el.style.visibility = seen ? '' : 'hidden';
+    if (seen) k.el.style.transform = `translate(${((curV.x + 1) / 2 * viewSize.w).toFixed(1)}px,${((1 - curV.y) / 2 * viewSize.h).toFixed(1)}px)`;
+  }
+}
+function dressPeerCursor(k, p) { k.el.style.setProperty('--c', p.color || '#888'); k.el.lastChild.textContent = p.name || 'ゲスト'; }
+function syncPeerCursors() {   // people who left take their cursor with them
+  for (const [id, k] of peerCur) {
+    const p = peers.find(p => p.id === id);
+    if (p) dressPeerCursor(k, p); else { clearTimeout(k.timer); k.el.remove(); peerCur.delete(id); }
+  }
+}
+
+// =====================================================================
 // Render loop
 // =====================================================================
 const tmpV = new V3();
@@ -3927,7 +4010,7 @@ function render(force) {
   const px = p => (nav.ortho ? (ortho.top - ortho.bottom) : 2 * camera.position.distanceTo(p) * Math.tan(persp.fov * DEG / 2)) / viewport.clientHeight;
   for (const g of [...rulerObjs.values(), tempRuler].filter(Boolean)) for (const d of [g.userData.da, g.userData.db]) d.scale.setScalar(px(d.getWorldPosition(tmpV)) * 3.5);
   sky.position.copy(camera.position);
-  composer.render(); cullFacLabels(); labelRenderer.render(scene, camera); updateCursorEl(); drawGizmo();
+  composer.render(); cullFacLabels(); labelRenderer.render(scene, camera); updateCursorEl(); placePeerCursors(); drawGizmo();
 }
 renderer.setAnimationLoop(() => render());
 
