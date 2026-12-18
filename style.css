@@ -125,6 +125,31 @@ body.plan #navGizmo canvas { display: none; }
 .pcur.walking i { display: block; }
 .pcur.walking b { left: 12px; top: -10px; }
 
+/* memos: the sharp corner of the pin is the exact spot */
+#notePins { position: absolute; inset: 0; pointer-events: none; z-index: 1; overflow: hidden; }
+#notePins[hidden] { display: none; }
+.npin { position: absolute; left: 0; top: 0; width: 28px; height: 28px; padding: 0; border: 2px solid #fff; border-radius: 50% 50% 50% 3px; background-color: var(--c); color: #222; font-size: 12px; font-weight: 700; line-height: 1; pointer-events: auto; cursor: pointer; box-shadow: 0 1px 4px rgba(0,0,0,.3); }
+.npin:hover, .npin.open { z-index: 1; }
+.npin.open { outline: 2px solid var(--accent); outline-offset: 1px; }
+.npin span { display: none; position: absolute; left: 32px; bottom: -2px; width: max-content; max-width: 220px; max-height: 5.8em; overflow: hidden; padding: 5px 9px; border-radius: 8px; background: var(--menu); color: var(--text); font-size: 12px; font-weight: 400; line-height: 1.4; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none; box-shadow: var(--shadow); }
+.npin:hover span:not(:empty) { display: block; }
+.npin.open span:not(:empty) { display: none; }
+#noteCard { position: absolute; left: 0; top: 0; width: min(270px, calc(100vw - 40px)); padding: 8px 12px 12px; background: var(--menu); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); z-index: 6; }
+.nc-head { display: flex; align-items: center; justify-content: space-between; margin-right: -6px; }
+.nc-head .icon-btn { width: 28px; height: 28px; }
+.nc-list { max-height: 38vh; overflow-y: auto; }
+.nc-msg { margin-bottom: 12px; }
+.nc-msg.editing { opacity: .5; }
+.nc-meta { display: flex; align-items: baseline; gap: 6px; font-size: 11px; color: var(--muted); }
+.nc-meta b { color: var(--text); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nc-meta time { flex: 1; white-space: nowrap; }
+.nc-meta button { border: 0; background: none; padding: 2px 0 2px 4px; color: var(--muted); font-size: 11px; white-space: nowrap; }
+.nc-meta button:hover { color: var(--text); text-decoration: underline; }
+.nc-msg p { margin: 1px 0 0; font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+#noteCard textarea { height: auto; padding: 7px 10px; line-height: 1.5; resize: none; display: block; }
+.nc-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; font-size: 11px; color: var(--muted); }
+.nc-foot .btn:disabled { opacity: .4; }
+
 /* ---------- selection card ---------- */
 .card { position: absolute; right: 14px; top: 14px; width: 312px; max-height: calc(100% - 90px); overflow-y: auto; background: var(--glass); backdrop-filter: blur(10px); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); z-index: 5; }
 #rightBody { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 10px; }

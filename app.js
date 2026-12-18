@@ -54,7 +54,7 @@ const writeJSON = (store, key, v) => { try { store.setItem(key, JSON.stringify(v
 const systemDark = () => { try { return matchMedia('(prefers-color-scheme: dark)').matches; } catch { return false; } };
 const prefs = Object.assign({ snap: true, snapInc: 10, clip: true, clipH: 3000, labels: true, xray: false, rightPanel: true, leftPanel: true,
   theme: document.documentElement.dataset.theme || (systemDark() ? 'dark' : 'light'), edges: true, sky: true, grid: false,
-  orient: 'global', zoneNames: true, boxW: 900, boxD: 450, boxH: 900, spaceSelectable: false, eye: 1600, name: '', color: '' },
+  orient: 'global', zoneNames: true, notes: true, boxW: 900, boxD: 450, boxH: 900, spaceSelectable: false, eye: 1600, name: '', color: '' },
   readJSON(localStorage, 'planner-prefs') || {});
 const savePrefs = () => writeJSON(localStorage, 'planner-prefs', prefs);
 if (LOCAL) document.body.classList.add('local');
@@ -62,7 +62,7 @@ if (LOCAL) document.body.classList.add('local');
 // =====================================================================
 // Shared document + sync (Server-Sent Events in, POST out)
 // =====================================================================
-const store = { objects: {}, space: {}, rulers: {}, scenes: {}, roster: {} };
+const store = { objects: {}, space: {}, rulers: {}, scenes: {}, roster: {}, notes: {} };
 const me = { id: readJSON(sessionStorage, 'planner-client') || rid() };
 writeJSON(sessionStorage, 'planner-client', me.id);
 let peers = [];
@@ -525,6 +525,7 @@ function syncEntity(c, id) {
   if (c === 'objects') syncObject(id);
   else if (c === 'space') syncSpace(id);
   else if (c === 'rulers') syncRuler(id);
+  else if (c === 'notes') syncNotes();
   else if (c === 'roster') { for (const [oid, v] of Object.entries(store.objects)) if (v.type === 'zone' && v.rid === id) syncObject(oid); renderRoster(); }
   else if (c === 'scenes' && !store.scenes[id] && activeScene === id) activeScene = null;
   scheduleUI(); requestRender();
@@ -535,7 +536,7 @@ function syncAll() {
   for (const key of spaceHolders.keys()) syncSpace(key);
   for (const id of [...rulerObjs.keys()]) if (!store.rulers[id]) syncRuler(id);
   for (const id of Object.keys(store.rulers)) syncRuler(id);
-  renderRoster(); scheduleUI(); requestRender();
+  syncNotes(); renderRoster(); scheduleUI(); requestRender();
 }
 const shapeKey = v => [v.type, v.kit, v.type === 'zone' ? JSON.stringify(store.roster[v.rid] || null) : '', v.asset?.id, v.unit, v.yup, v.type === 'line' || v.type === 'route' ? JSON.stringify([v.points, v.width]) : ''].join('|');
 function disposeHolder(h) {
@@ -1835,6 +1836,7 @@ const TOOLS = [
   { id: 'line', tip: 'ライン：床をクリックして点を打ち、ダブルクリックかEnterで終わる（L）', icon: '<path d="M2 12 6.5 6l3.5 4 4-6"/><circle cx="2" cy="12" r="1"/><circle cx="14" cy="4" r="1"/>' },
   { id: 'route', tip: '導線：人が歩く道すじを描く（P）', icon: '<circle cx="4" cy="3.5" r="1.3"/><path d="M4 6v4l-1.5 4M4 10l1.5 4M9 13.5h2.5a2 2 0 0 0 0-4H9a2 2 0 0 1 0-4h4"/>' },
   { id: 'measure', tip: 'メジャー：ドラッグで2点間を測る（T）', icon: '<path d="M2 11 11 2l3 3-9 9zM5 8l1.5 1.5M7 6l1.5 1.5M9 4l1.5 1.5"/>' },
+  { id: 'note', tip: 'メモを貼る：会場や作品をクリック（C）', icon: '<path d="M2.5 3h11v8H8.2L5 13.8V11H2.5zM5.3 6h5.4M5.3 8.2h3.4"/>' },
   { id: 'cursor', tip: '3Dカーソルを置く（Shift+右クリックでも可）', icon: '<path d="M8 2.5 13.5 8 8 13.5 2.5 8z"/><circle cx="8" cy="8" r="1"/>' },
   'sep',
   { id: 'orbit', tip: 'オービット（O）', icon: '<ellipse cx="8" cy="8" rx="6" ry="2.6"/><path d="M8 2v12"/>' },
@@ -1843,7 +1845,7 @@ const TOOLS = [
   { id: 'extents', tip: '全体表示（Shift+Z／Home）', action: () => frameAll(), icon: '<path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/>' },
 ];
 // only three tools on screen; the rest stay on their keys (G R S E O Z …)
-const BAR_TOOLS = [['select', '選択・移動'], ['rotate', '回転'], ['draw', 'ボックス'], ['line', 'ライン'], ['route', '導線'], ['measure', '測る'], ['erase', '消しゴム']];
+const BAR_TOOLS = [['select', '選択・移動'], ['rotate', '回転'], ['draw', 'ボックス'], ['line', 'ライン'], ['route', '導線'], ['measure', '測る'], ['note', 'メモ'], ['erase', '消しゴム']];
 function renderToolbar() {
   $('toolbar').innerHTML = BAR_TOOLS.map(([id, label]) => { const t = TOOLS.find(x => x.id === id);
     return `<button class="tool ${tool === id ? 'on' : ''}" data-tool="${id}" title="${t.tip}"><svg class="i" viewBox="0 0 16 16">${t.icon}</svg><span class="t">${label}</span></button>`; }).join('');
@@ -1855,7 +1857,7 @@ function setTool(t) {
   if (poly) { poly = null; updatePolyPreview(); }
   tool = t; renderToolbar(); attachGizmo(); setHints();
   $('navPan').classList.toggle('on', t === 'pan'); $('navPan').title = t === 'pan' ? '平行移動モード中（クリックかHで選択に戻る／Esc）' : 'クリックかHで平行移動モード（ドラッグでも平行移動）';
-  renderer.domElement.style.cursor = { measure: 'crosshair', cursor: 'crosshair', draw: 'crosshair', erase: 'not-allowed', orbit: 'grab', pan: 'grab', zoom: 'zoom-in' }[t] || 'default';
+  renderer.domElement.style.cursor = { measure: 'crosshair', cursor: 'crosshair', draw: 'crosshair', note: 'crosshair', erase: 'not-allowed', orbit: 'grab', pan: 'grab', zoom: 'zoom-in' }[t] || 'default';
   if (t === 'measure') { rightTab = 'measure'; scheduleUI(); }
   setVCB(VCB_LABEL[t] || '距離', '');
   $('snapMark').classList.add('hidden');
@@ -2738,7 +2740,7 @@ canvas.addEventListener('pointerdown', e => {
   lastMouse = e; viewport.focus({ preventScroll: true });
   if (walk) { if (e.button === 0 || e.button === 1) { walk.look = { x: e.clientX, y: e.clientY }; canvas.setPointerCapture(e.pointerId); } e.preventDefault(); return; }
   if (modal) { if (e.button === 0) finishModal(false); else if (e.button === 2) finishModal(true); e.preventDefault(); return; }
-  closeMenus();
+  closeMenus(); if (noteOpen && !noteText.value.trim()) closeNote();   // a memo being written stays until it is sent or closed
   if (e.button === 0 && tc.object && (tc.dragging || tc.axis)) return;      // gizmo handles it, modifiers and all
   if (e.button === 0 && handMod(e)) {   // ⌘ / Option + drag: the hand, slides the view
     drag = { kind: 'pan', x: e.clientX, y: e.clientY, viewDrag: true }; canvas.style.cursor = 'grabbing';
@@ -2757,6 +2759,7 @@ canvas.addEventListener('pointerdown', e => {
   if (tc.object && (tc.dragging || tc.axis)) return;      // gizmo handles it
   if (tool === 'orbit' || tool === 'pan' || tool === 'zoom') { drag = { kind: tool, x: e.clientX, y: e.clientY, viewDrag: true }; canvas.setPointerCapture(e.pointerId); if (tool === 'pan') canvas.style.cursor = 'grabbing'; return; }
   if (tool === 'draw') { drawClick(e); return; }
+  if (tool === 'note') { noteAt(e); return; }
   if (tool === 'line' || tool === 'route') { polyClick(e); return; }
   if (tool === 'erase') { drag = { kind: 'erase', x: e.clientX, y: e.clientY }; return; }
   if (tool === 'cursor') { const s = snapSurface(e, snapping()); if (s) setCursor(s.p, s.hit ? hitNormal(s.hit) : null); requestRender(); return; }
@@ -3041,7 +3044,8 @@ window.addEventListener('keydown', e => {
   if (draw && tool === 'draw' && !mod && drawKey(e)) { e.preventDefault(); return; }
   if (poly && !mod && polyKey(e)) { e.preventDefault(); return; }
   if (e.code === 'Escape' && sim.follow) { exitFollow(); return; }
-  if (e.code === 'Escape') { closeMenus(); if (drag?.kind === 'ruler') { drag = null; hideTempRuler(); } if (tool === 'pan' || tool === 'orbit' || tool === 'zoom') setTool('select'); return; }
+  if (e.code === 'Escape' && noteOpen) return closeNote();
+  if (e.code === 'Escape') { closeMenus(); if (drag?.kind === 'ruler') { drag = null; hideTempRuler(); } if (tool === 'pan' || tool === 'orbit' || tool === 'zoom' || tool === 'note') setTool('select'); return; }
   if (mod && e.code === 'KeyZ') { e.preventDefault(); return e.shiftKey ? redo() : undo(); }
   if (mod && e.code === 'KeyY') { e.preventDefault(); return redo(); }
   if (mod && e.code === 'KeyS') { e.preventDefault(); return saveBackup(); }
@@ -3084,6 +3088,7 @@ window.addEventListener('keydown', e => {
   if (k === 'KeyT') return setTool('measure');
   if (k === 'KeyZ' && e.altKey) { prefs.xray = !prefs.xray; savePrefs(); return applyXray(); }
   if (k === 'KeyC' && e.shiftKey) { setCursor(new V3(SPAWN.x, SPAWN.y - 4, 0.09)); return frameAll(); }
+  if (k === 'KeyC') return setTool('note');
   if (k === 'F2') { e.preventDefault(); return renameActive(); }
   if (k === 'Space' || k === 'KeyV') { e.preventDefault(); return setTool('select'); }
   if (k === 'KeyM') return setTool('move');
@@ -3384,7 +3389,7 @@ function renderUI() {
   renderOutliner(); renderRight(); renderRoster(); renderStats(); renderLastOp(); updateViewInfo(); renderSceneTabs();
   $('undoBtn').disabled = !undoStack.length; $('redoBtn').disabled = !redoStack.length;
   $('snapBtn').classList.toggle('on', prefs.snap); $('labelsBtn').classList.toggle('on', prefs.labels);
-  $('zoneNamesBtn').classList.toggle('on', prefs.zoneNames);
+  $('zoneNamesBtn').classList.toggle('on', prefs.zoneNames); $('notesBtn')?.classList.toggle('on', prefs.notes);
   $('orientBtn').textContent = prefs.orient === 'local' ? 'ローカル' : 'グローバル';
 }
 const ICON = {
@@ -3731,6 +3736,7 @@ function setHints() {
   else if (tool === 'draw') h = !draw ? [k('クリック', '始点'), k('Esc', 'やめる')]
     : draw.phase === 1 ? [k('クリック', '対角の点'), k('数値 Enter', '幅,奥行（例 900,450）'), k('Esc', 'やめる')]
     : [k('上下に動かす', '高さ'), k('クリック', '確定'), k('数値 Enter', '高さ（mm）'), k('Esc', 'やめる')];
+  else if (tool === 'note') h = [k('クリック', '貼る場所を選ぶ（作品の上なら一緒に動く）'), k('Esc', 'やめる')];
   else if (tool === 'erase') h = [k('クリック', 'オブジェクト・メジャーを削除')];
   else if (tool === 'line' || tool === 'route') h = [k('クリック', '点を打つ'), k('ダブルクリック / Enter', '終わる'), k('Shift', '縦横にまっすぐ'), k('Backspace', '1点戻す'), k('Esc', 'やめる')];
   else if (tool === 'orbit' || tool === 'pan' || tool === 'zoom') h = [k('ドラッグ', { orbit: '回転', pan: '平行移動', zoom: 'ズーム' }[tool]), k('ホイール', 'ズーム'), k(tool === 'pan' ? '手のボタン / H / Esc' : 'Esc', '選択に戻る')];
@@ -3756,6 +3762,7 @@ $('snapInc').replaceWith(Object.assign(numField({ label: '', step: 1, min: 1, ge
 $('clipBtn').onclick = () => { prefs.clip = !prefs.clip; savePrefs(); applyClip(); };
 $('clipH').replaceWith(Object.assign(numField({ label: '', step: 10, min: 100, get: () => prefs.clipH, set: v => { prefs.clipH = Math.round(v); savePrefs(); applyClip(); }, live: v => { prefs.clipH = Math.round(v); applyClip(); }, end: () => savePrefs() }), { id: 'clipH', className: 'nf center hdr-num' }));
 $('zoneNamesBtn').onclick = toggleZoneNames;
+$('notesBtn')?.addEventListener('click', () => toggleNotes());
 $('labelsBtn').onclick = () => { prefs.labels = !prefs.labels; savePrefs(); for (const h of userHolders.values()) updateLabel(h); scheduleUI(); requestRender(); };
 $('xrayBtn').onclick = () => { prefs.xray = !prefs.xray; savePrefs(); applyXray(); };
 $('orientBtn').onclick = () => { prefs.orient = prefs.orient === 'local' ? 'global' : 'local'; savePrefs(); attachGizmo(); scheduleUI(); };
@@ -3857,6 +3864,7 @@ $('jsonIn').onchange = async () => {
     if (!await askConfirm(LOCAL ? '今の配置をこのバックアップで置き換えます。（元に戻す で戻せます）' : '共有中のデータをこのバックアップで置き換えます。全員の画面に反映されます。（元に戻す で戻せます）', '置き換える')) return;
     const ops = [];
     for (const c of Object.keys(store)) {
+      if (c === 'notes' && !d.notes) continue;   // a backup from before memos existed: keep the memos
       for (const id of Object.keys(store[c])) if (!(d[c] || {})[id]) ops.push({ c, id, v: null });
       for (const [id, v] of Object.entries(d[c] || {})) ops.push({ c, id, v });
     }
@@ -4000,6 +4008,106 @@ function syncPeerCursors() {   // people who left take their cursor with them
 }
 
 // =====================================================================
+// Memos pinned in the space, with replies (like comments)
+// =====================================================================
+// notes/{id}: a memo { pos, on?, off?, text, by, color, t } or a reply { re: memo id, text, by, color, t }, each its own entry so two people can reply at once.
+// on = the object it was stuck to (it moves with that object), off = the spot in the object's own axes; without the object it goes back to pos.
+// HTML over the canvas, put in place after every redraw, like the cursors.
+const notePins = new Map(), noteV = new V3();   // memo id -> button
+const noteLayer = document.createElement('div'); noteLayer.id = 'notePins'; curLayer.before(noteLayer);
+const noteCard = document.createElement('div'); noteCard.id = 'noteCard'; noteCard.className = 'hidden'; viewport.append(noteCard);
+noteCard.innerHTML = '<div class="nc-head"><b>メモ</b><button class="icon-btn" title="閉じる（Esc）">✕</button></div><div class="nc-list"></div><textarea class="tf" rows="2" maxlength="1000"></textarea><div class="nc-foot"><span>Shift+Enter で改行</span><button class="btn primary"></button></div>';
+const noteList = noteCard.querySelector('.nc-list'), noteText = noteCard.querySelector('textarea'), noteSend = noteCard.querySelector('.btn');
+let noteOpen = null;   // { id } a memo on show, or { draft } one being written; edit = the entry being rewritten
+const noteReplies = id => Object.entries(store.notes).filter(([, v]) => v.re === id).sort((a, b) => a[1].t - b[1].t);
+function notePoint(v) { const h = v.on && userHolders.get(v.on); return h && v.off ? h.localToWorld(noteV.fromArray(v.off)) : noteV.fromArray(v.pos); }
+function dressPin(el, v, replies) {
+  el.style.setProperty('--c', v.color || '#ffd54f'); el.firstChild.textContent = (v.by || 'メ').slice(0, 1);
+  el.lastChild.textContent = v.text + (replies ? `\n返信 ${replies}件` : '');
+}
+function makePin() { const el = document.createElement('button'); el.className = 'npin'; el.innerHTML = '<b></b><span></span>'; noteLayer.append(el); return el; }
+function syncNotes() {
+  for (const [id, el] of notePins) if (!store.notes[id]) { el.remove(); notePins.delete(id); }
+  const replies = {}; for (const v of Object.values(store.notes)) if (v.re) replies[v.re] = (replies[v.re] || 0) + 1;
+  for (const [id, v] of Object.entries(store.notes)) {
+    if (v.re || !Array.isArray(v.pos)) continue;
+    if (!notePins.has(id)) { const el = makePin(); el.onclick = () => openNote({ id }); notePins.set(id, el); }
+    dressPin(notePins.get(id), v, replies[id]);
+  }
+  if (noteOpen?.id && !store.notes[noteOpen.id]) { if (noteText.value.trim()) toast('このメモは消されました'); closeNote(); }
+  if (noteOpen?.edit && !store.notes[noteOpen.edit]) { noteOpen.edit = null; noteText.value = ''; }
+  if (noteOpen) renderNote();
+}
+function placeNotes() {
+  noteLayer.hidden = !prefs.notes; if (!prefs.notes) return;
+  for (const [id, el] of notePins) placePin(el, notePoint(store.notes[id]), noteOpen?.id === id);
+  if (noteOpen?.draft) placePin(noteOpen.pin, notePoint(noteOpen.draft), true);
+}
+function placePin(el, p, open) {
+  const seen = !(ceilMode && p.z < CEIL_CUT) && p.project(camera).z < 1 && Math.abs(p.x) < 1.1 && Math.abs(p.y) < 1.1;   // the ceiling view hides what is below it
+  el.style.display = seen ? '' : 'none'; el.classList.toggle('open', open);
+  if (!seen) return;
+  const x = (p.x + 1) / 2 * viewSize.w, y = (1 - p.y) / 2 * viewSize.h;
+  el.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px) translateY(-100%)`;
+  if (open) {   // the card stays beside its pin, inside the view
+    const w = noteOpen.w, h = noteOpen.h, left = x + 38 + w > viewSize.w - 8 && x - w - 10 > 8 ? x - w - 10 : x + 38;
+    noteCard.style.transform = `translate(${Math.round(THREE.MathUtils.clamp(left, 8, Math.max(8, viewSize.w - w - 8)))}px,${Math.round(THREE.MathUtils.clamp(y - 30, 8, Math.max(8, viewSize.h - h - 8)))}px)`;
+  }
+}
+function openNote(o) {
+  closeNote(); noteOpen = { w: 0, h: 0, ...o };
+  if (o.draft) { noteOpen.pin = makePin(); dressPin(noteOpen.pin, { text: '', by: prefs.name, color: prefs.color }); }
+  noteCard.classList.remove('hidden'); noteText.value = ''; renderNote();
+  setTimeout(() => noteText.focus({ preventScroll: true }), 0);   // after the click that opened it has finished moving the focus
+}
+function closeNote() {
+  if (!noteOpen) return;
+  if (noteCard.contains(document.activeElement)) viewport.focus({ preventScroll: true });   // the keys work on the view again
+  noteOpen.pin?.remove(); noteOpen = null; noteCard.classList.add('hidden'); requestRender();
+}
+function renderNote() {   // the text being typed is left alone
+  const o = noteOpen, all = o.id ? [[o.id, store.notes[o.id]], ...noteReplies(o.id)] : [];
+  noteList.replaceChildren(...all.map(([id, v]) => {
+    const d = document.createElement('div'); d.className = 'nc-msg' + (o.edit === id ? ' editing' : '');
+    d.innerHTML = '<div class="nc-meta"><b></b><time></time><button data-a="edit">編集</button><button data-a="del">消す</button></div><p></p>';
+    d.querySelector('b').textContent = v.by || ''; d.querySelector('time').textContent = new Date(v.t).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }); d.querySelector('p').textContent = v.text;
+    d.querySelector('[data-a=edit]').onclick = () => { o.edit = id; noteText.value = v.text; renderNote(); noteText.focus(); };
+    d.querySelector('[data-a=del]').onclick = () => {
+      const ids = id === o.id ? [id, ...noteReplies(id).map(r => r[0])] : [id];
+      commit(ids.map(id => ({ c: 'notes', id, v: null })), 'メモを消す'); toast('メモを消しました（元に戻す で戻せます）', 3000);
+    };
+    return d;
+  }));
+  noteText.placeholder = o.draft ? 'メモを書く' : '返信を書く'; noteText.setAttribute('aria-label', noteText.placeholder);
+  noteSend.textContent = o.edit ? '保存' : o.draft ? '貼る' : '返信'; noteSend.disabled = !noteText.value.trim();
+  o.w = noteCard.offsetWidth; o.h = noteCard.offsetHeight; placeNotes();
+}
+function submitNote() {
+  const text = noteText.value.trim(), o = noteOpen; if (!text || !o) return;
+  const said = { text, by: prefs.name || '', color: prefs.color || '', t: Date.now() };
+  noteText.value = '';
+  if (o.edit) { const id = o.edit; o.edit = null; commit([{ c: 'notes', id, v: { ...store.notes[id], text } }], 'メモを編集'); }
+  else if (o.draft) { closeNote(); commit([{ c: 'notes', id: rid(), v: { ...o.draft, ...said } }], 'メモを貼る'); }
+  else { commit([{ c: 'notes', id: rid(), v: { re: o.id, ...said } }], 'メモに返信'); noteList.scrollTop = noteList.scrollHeight; }
+}
+function noteAt(e) {   // the memo tool was clicked in the view
+  const hit = raycastAll(e), p = hit ? hit.point : groundPoint(e, SPAWN.z); if (!p) return;
+  const mm = v => v.toArray().map(x => Math.round(x * 1000) / 1000), draft = { pos: mm(p) };
+  if (hit?.holder.userData.c === 'objects') Object.assign(draft, { on: hit.holder.userData.id, off: mm(hit.holder.worldToLocal(p.clone())) });
+  if (!prefs.notes) toggleNotes();
+  setTool('select'); openNote({ draft });
+}
+function toggleNotes() { prefs.notes = !prefs.notes; savePrefs(); if (!prefs.notes) closeNote(); scheduleUI(); requestRender(); }
+noteCard.querySelector('.icon-btn').onclick = closeNote; noteSend.onclick = submitNote;
+noteText.oninput = () => { noteSend.disabled = !noteText.value.trim(); };
+noteCard.addEventListener('keydown', e => {
+  e.stopPropagation(); if (e.isComposing || e.keyCode === 229) return;   // Enter and Esc belong to the Japanese input while it is converting
+  if (e.key === 'Escape') { if (noteOpen?.edit) { noteOpen.edit = null; noteText.value = ''; renderNote(); } else closeNote(); }
+  else if (e.key === 'Enter' && !e.shiftKey && e.target === noteText) { e.preventDefault(); submitNote(); }
+});
+noteLayer.addEventListener('wheel', e => { e.preventDefault(); canvas.dispatchEvent(new WheelEvent('wheel', e)); }, { passive: false });   // zooming works over a pin too
+
+// =====================================================================
 // Render loop
 // =====================================================================
 const tmpV = new V3();
@@ -4010,7 +4118,7 @@ function render(force) {
   const px = p => (nav.ortho ? (ortho.top - ortho.bottom) : 2 * camera.position.distanceTo(p) * Math.tan(persp.fov * DEG / 2)) / viewport.clientHeight;
   for (const g of [...rulerObjs.values(), tempRuler].filter(Boolean)) for (const d of [g.userData.da, g.userData.db]) d.scale.setScalar(px(d.getWorldPosition(tmpV)) * 3.5);
   sky.position.copy(camera.position);
-  composer.render(); cullFacLabels(); labelRenderer.render(scene, camera); updateCursorEl(); placePeerCursors(); drawGizmo();
+  composer.render(); cullFacLabels(); labelRenderer.render(scene, camera); updateCursorEl(); placePeerCursors(); placeNotes(); drawGizmo();
 }
 renderer.setAnimationLoop(() => render());
 
