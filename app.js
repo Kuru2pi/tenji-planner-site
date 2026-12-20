@@ -24,7 +24,7 @@ THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
 THREE.Mesh.prototype.raycast = acceleratedRaycast;
 
-const VERSION = '29（2026-12-18）';   // written by build_standalone.py: the number of the commit and the day
+const VERSION = '30（2026-12-20）';   // written by build_standalone.py: the number of the commit and the day
 const V3 = THREE.Vector3;
 const $ = id => document.getElementById(id);
 const DEG = Math.PI / 180;
@@ -701,8 +701,11 @@ function settle(h) {
     if (z != null) h.position.z = z;
   } else {
     const b = worldBox(h), c = b.getCenter(new V3());
-    // never climb onto what is standing on this piece itself
-    const z = supportZ(c.x, c.y, b.min.z + REACH, o => o === h || (o.userData.c === 'objects' && Math.abs(worldBox(o).min.z - b.max.z) < 0.02));
+    // an exhibit area lies on the floor people walk on: the exhibit standing inside it, a table or a counter never lifts it.
+    // It looks for that floor from no higher than 0.8 m, so an area that was lifted before comes back down.
+    // anything else never climbs onto what is standing on this piece itself
+    const z = v?.type === 'zone' ? supportZ(c.x, c.y, Math.min(b.min.z + 0.3, 0.8), null, true)
+      : supportZ(c.x, c.y, b.min.z + REACH, o => o === h || (o.userData.c === 'objects' && Math.abs(worldBox(o).min.z - b.max.z) < 0.02));
     if (z != null) h.position.z += z - b.min.z + (v?.type === 'image' ? 0.003 : 0);
   }
   h.updateMatrixWorld(true);
