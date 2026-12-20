@@ -24,7 +24,7 @@ THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
 THREE.Mesh.prototype.raycast = acceleratedRaycast;
 
-const VERSION = '30（2026-12-20）';   // written by build_standalone.py: the number of the commit and the day
+const VERSION = '31（2026-12-20）';   // written by build_standalone.py: the number of the commit and the day
 const V3 = THREE.Vector3;
 const $ = id => document.getElementById(id);
 const DEG = Math.PI / 180;
@@ -693,8 +693,8 @@ function supportZ(x, y, fromZ, skip, spaceOnly = false) {
   }
   return null;
 }
-// drop or lift a resting object onto whatever is under its centre
-function settle(h) {
+// drop or lift a resting object onto whatever is under its centre; `apart` = pieces it must not climb onto (see settleTogether)
+function settle(h, apart) {
   const v = store.objects[h.userData.id];
   if (isPoly(v)) {
     const z = supportZ(h.position.x, h.position.y, h.position.z + 0.3, null, v.type === 'route') ?? supportZ(h.position.x, h.position.y, h.position.z + REACH, null, true);
@@ -705,7 +705,7 @@ function settle(h) {
     // It looks for that floor from no higher than 0.8 m, so an area that was lifted before comes back down.
     // anything else never climbs onto what is standing on this piece itself
     const z = v?.type === 'zone' ? supportZ(c.x, c.y, Math.min(b.min.z + 0.3, 0.8), null, true)
-      : supportZ(c.x, c.y, b.min.z + REACH, o => o === h || (o.userData.c === 'objects' && Math.abs(worldBox(o).min.z - b.max.z) < 0.02));
+      : supportZ(c.x, c.y, b.min.z + REACH, o => o === h || apart?.has(o) || (o.userData.c === 'objects' && Math.abs(worldBox(o).min.z - b.max.z) < 0.02));
     if (z != null) h.position.z += z - b.min.z + (v?.type === 'image' ? 0.003 : 0);
   }
   h.updateMatrixWorld(true);
@@ -739,7 +739,19 @@ function groundEdited(ed) {
     const m = ed.floatKeys.has(k) ? 'float' : ed.mount && !riderKeys.has(k) ? ed.mount : mountOf(store.objects[id]);
     if (m === 'floor') hs.push(h);
   }
-  hs.sort((a, b) => worldBox(a).min.z - worldBox(b).min.z).forEach(settle);
+  settleTogether(hs, new Set(ed.keys.map(holderOf).filter(h => h?.userData.c === 'objects')));
+}
+// settle the resting pieces of one edit, lowest first. Among the pieces moved together, a piece still rests on what was
+// under it, but one that reached above its bottom (a wall shelf, a hanging panel, a tabletop beside it) is never a new
+// place to climb onto: a pedestal under a wall shelf used to jump onto the shelf, and on the next move up to the ceiling.
+// `between` runs once the heights are read, before anything settles.
+function settleTogether(hs, moved, between) {
+  const box = new Map([...moved, ...hs].map(h => [h, worldBox(h)]));
+  between?.();
+  [...hs].sort((a, b) => box.get(a).min.z - box.get(b).min.z).forEach(h => {
+    const z0 = box.get(h).min.z + 0.02;
+    settle(h, new Set([...moved].filter(s => s !== h && box.get(s).max.z > z0)));
+  });
 }
 // hang h on a wall: back against the wall at point p (normal n pointing into the room), centre at height centerZ
 function hangAt(h, p, n, centerZ, xoff = 0) {
@@ -1674,7 +1686,7 @@ function deleteSelected() {
   const riders = ridersOf(keys.filter(k => k.startsWith('objects:')));
   if (riders.length) {
     const hiddenNow = keys.map(holderOf).filter(h => h?.visible); hiddenNow.forEach(h => h.visible = false);
-    riders.map(r => r.h).sort((a, b) => worldBox(a).min.z - worldBox(b).min.z).forEach(settle);
+    riders.map(r => r.h).sort((a, b) => worldBox(a).min.z - worldBox(b).min.z).forEach(h => settle(h));
     hiddenNow.forEach(h => h.visible = true);
     for (const r of riders) { const o = entityOpFromHolder(r.key); if (o) ops.push(o); }
   }
@@ -2934,6 +2946,10 @@ function startTweak(d) {
   const isObj = key => key.startsWith('objects:'), vOf = key => store.objects[splitKey(key)[1]];
   d.ground = keys.filter(key => isObj(key) && mountOf(vOf(key)) === 'floor' && !isPoly(vOf(key))).map(holderOf)
     .sort((a, b) => worldBox(a).min.z - worldBox(b).min.z);
+  d.moved = new Set([...keys.filter(isObj).map(holderOf), ...editing.riders.map(r => r.h)]);
+  // a piece that floats or hangs keeps its height above the floor: f0 = the floor under it where the drag starts
+  d.floats = keys.length < 2 ? [] : keys.filter(key => isObj(key) && mountOf(vOf(key)) !== 'floor' && !isPoly(vOf(key))).map(holderOf)
+    .map(h => ({ h, f0: supportZ(h.position.x, h.position.y, 0.8, null, true) }));
   const gh = d.hit.holder;
   if (keys.length === 1 && isObj(k) && mountOf(vOf(k)) === 'wall') {
     const c = worldBox(gh).getCenter(new V3()), right = new V3(1, 0, 0).applyQuaternion(gh.quaternion).setZ(0).normalize();
@@ -2963,7 +2979,14 @@ function tweakMove(d, e) {
   if (e.shiftKey) { if (Math.abs(dv.x) > Math.abs(dv.y)) dv.y = 0; else dv.x = 0; }
   if (snapping()) { const inc = prefs.snapInc / 1000; dv.x = Math.round(dv.x / inc) * inc; dv.y = Math.round(dv.y / inc) * inc; }
   for (const s of d.start) { s.h.position.copy(s.pos).add(dv); s.h.updateMatrixWorld(true); }
-  d.ground.forEach(settle);
+  settleTogether(d.ground, d.moved, () => {
+    // carried with its group across a step in the floor (the corridor lies 6 cm below the gallery), a floating or hung
+    // piece steps with it, so a tabletop stays on its legs and whatever stands on it comes along
+    for (const s of d.floats) {
+      const f1 = supportZ(s.h.position.x, s.h.position.y, 0.8, null, true);
+      if (s.f0 != null && f1 != null && Math.abs(f1 - s.f0) < 0.3) { s.h.position.z += f1 - s.f0; s.h.updateMatrixWorld(true); }
+    }
+  });
   liveEdit();
   setVCB('距離', fmt(dv.length()) + ' mm');
   $('modalText').textContent = `移動  ${fmt(dv.length())} mm（X ${fmt(dv.x)}　Y ${fmt(dv.y)}）　Shiftで縦横にそろえる`; $('modalText').classList.remove('hidden');
