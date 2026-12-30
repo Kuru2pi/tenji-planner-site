@@ -24,7 +24,7 @@ THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
 THREE.Mesh.prototype.raycast = acceleratedRaycast;
 
-const VERSION = '31（2026-12-20）';   // written by build_standalone.py: the number of the commit and the day
+const VERSION = '32（2026-12-30）';   // written by build_standalone.py: the number of the commit and the day
 const V3 = THREE.Vector3;
 const $ = id => document.getElementById(id);
 const DEG = Math.PI / 180;
@@ -352,12 +352,13 @@ new ResizeObserver(resize).observe(viewport);
 // Navigation (Blender turntable)
 // =====================================================================
 const nav = { target: new V3(4, -12, 1), dist: 55, yaw: -125 * DEG, pitch: 38 * DEG, ortho: false, preset: null };
-let activeScene = null;
+let activeScene = null, movedAt = -1e9;   // movedAt: when the view last moved
 function viewDir() { const cp = Math.cos(nav.pitch); return new V3(cp * Math.cos(nav.yaw), cp * Math.sin(nav.yaw), Math.sin(nav.pitch)); }
 function updateCamera() {
   const w = viewport.clientWidth || 1, h = viewport.clientHeight || 1;
   const dir = viewDir(), right = new V3(-Math.sin(nav.yaw), Math.cos(nav.yaw), 0), up = dir.clone().cross(right);
   const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, dir));
+  persp.near = walk || sim.follow ? 0.03 : THREE.MathUtils.clamp(nav.dist * 0.01, 0.03, 0.5);   // seen from far away, a farther near plane keeps surfaces that lie on each other from flickering
   persp.aspect = w / h; persp.position.copy(nav.target).addScaledVector(dir, nav.dist); persp.quaternion.copy(q); persp.updateProjectionMatrix();
   const half = nav.dist * Math.tan(persp.fov * DEG / 2);
   Object.assign(ortho, { left: -half * w / h, right: half * w / h, top: half, bottom: -half });
@@ -365,7 +366,7 @@ function updateCamera() {
   const cam = nav.ortho ? ortho : persp;
   if (cam !== camera) { camera = cam; renderPass.camera = cam; outlineSel.renderCamera = cam; outlineAct.renderCamera = cam; tc.camera = cam; }
   camera.updateMatrixWorld();
-  updateViewInfo(); requestRender(); shareCursor();
+  updateViewInfo(); movedAt = performance.now(); requestRender(); shareCursor();
 }
 const camRight = () => new V3().setFromMatrixColumn(camera.matrixWorld, 0);
 const camUp = () => new V3().setFromMatrixColumn(camera.matrixWorld, 1);
@@ -384,13 +385,42 @@ function orbit(dx, dy) {
   if (nav.preset && nav.autoOrtho) nav.ortho = false;
   nav.preset = null; updateCamera();
 }
+// Zooming and sliding hold on to the point under the pointer: it stays under the pointer, and its distance sets the speed.
+// (Measured from the middle of the view instead, every step got smaller the closer the camera came to an unseen point there.)
+const HOLD_MIN = 1, HOLD_MAX = 150, PUSH = 0.6;   // metres: how near and far a held point may be; nearer than PUSH the camera moves on through
+const held = { p: null, t: -1e9, x: 0, y: 0 };
+function holdView(e, fresh) {   // e: the pointer, or null for the middle of the view; one point per gesture
+  const now = performance.now(), r = viewport.getBoundingClientRect(), x = e ? e.clientX : r.left + r.width / 2, y = e ? e.clientY : r.top + r.height / 2;
+  const same = !fresh && held.p && now - held.t < 250 && Math.hypot(x - held.x, y - held.y) < 30;
+  held.t = now; if (same) return held.p;
+  held.x = x; held.y = y;
+  const at = { clientX: x, clientY: y }, fwd = viewDir().negate();
+  let depth = nav.dist;
+  if (!nav.ortho) {
+    const p = raycastAll(at)?.point || groundPoint(at, SPAWN.z);
+    if (p) depth = THREE.MathUtils.clamp(p.sub(camera.position).dot(fwd), HOLD_MIN, HOLD_MAX);
+    nav.target.copy(camera.position).addScaledVector(fwd, depth); nav.dist = depth;   // the same picture, now measured from that point
+  }
+  raycaster.setFromCamera(mouseNDC(at), camera);
+  return held.p = raycaster.ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(fwd, nav.target), new V3()) || nav.target.clone();
+}
 function pan(dx, dy) {
   leaveScene();
   if (!viewport.clientHeight) return;   // hidden page: nothing to slide (and no dividing by zero)
   const wpp = (nav.ortho ? (ortho.top - ortho.bottom) : 2 * nav.dist * Math.tan(persp.fov * DEG / 2)) / viewport.clientHeight;
   nav.target.addScaledVector(camRight(), -dx * wpp).addScaledVector(camUp(), dy * wpp); updateCamera();
 }
-function zoom(f) { leaveScene(); nav.dist = THREE.MathUtils.clamp(nav.dist * f, 0.05, 1500); updateCamera(); }
+function zoom(f, e = null) {
+  leaveScene(); if (!viewport.clientHeight) return;
+  const p = holdView(e); f = THREE.MathUtils.clamp(f, 0.5, 2);
+  if (!nav.ortho && f < 1 && nav.dist * f < PUSH) {   // close to it: keep moving forward instead of creeping up to it for ever
+    const step = p.clone().sub(camera.position).normalize().multiplyScalar(PUSH * (1 - f)); nav.target.add(step); p.add(step);
+  } else {
+    const d = THREE.MathUtils.clamp(nav.dist * f, 0.05, 1500);
+    nav.target.sub(p).multiplyScalar(d / nav.dist).add(p); nav.dist = d;
+  }
+  updateCamera();
+}
 const PRESETS = {
   front: { yaw: -90, pitch: 0, name: '前面' }, back: { yaw: 90, pitch: 0, name: '背面' }, right: { yaw: 0, pitch: 0, name: '右面' },
   left: { yaw: 180, pitch: 0, name: '左面' }, top: { yaw: -90, pitch: 90, name: '上面' }, bottom: { yaw: -90, pitch: -90, name: '下面' },
@@ -421,8 +451,10 @@ function eyeView() {
   nav.ortho = false; nav.preset = null; nav.pitch = 0; nav.yaw = 90 * DEG; nav.dist = 3;
   nav.target.set(SPAWN.x, SPAWN.y - 3, SPAWN.z + prefs.eye / 1000); updateCamera();
 }
+let viewInfoHTML = '';
 function updateViewInfo() {
-  $('viewInfo').innerHTML = `<span class="v">${nav.preset ? PRESETS[nav.preset].name : '自由視点'}</span><span>${nav.ortho ? '平行投影' : '透視投影'}</span>`;
+  const html = `<span class="v">${nav.preset ? PRESETS[nav.preset].name : '自由視点'}</span><span>${nav.ortho ? '平行投影' : '透視投影'}</span>`;
+  if (html !== viewInfoHTML) $('viewInfo').innerHTML = viewInfoHTML = html;
 }
 
 // =====================================================================
@@ -2366,9 +2398,9 @@ function addScene() {
 function updateScene(id) { const s = store.scenes[id]; if (s) commit([{ c: 'scenes', id, v: { ...s, view: navSnapshot() } }], 'シーンを更新'); }
 async function renameScene(id) { const s = store.scenes[id]; if (!s) return; const n = await askText('シーンの名前', s.name); if (n && n.trim()) commit([{ c: 'scenes', id, v: { ...s, name: n.trim() } }], 'シーン名を変更'); }
 let sceneAnim = 0;
-function goScene(id) {
-  const s = store.scenes[id]; if (!s) return;
-  const from = navSnapshot(), to = s.view, t0 = performance.now(), dur = 450;
+function goScene(id) { const s = store.scenes[id]; if (s) flyTo(s.view, () => { activeScene = id; scheduleUI(); }); }
+function flyTo(to, done) {
+  const from = navSnapshot(), t0 = performance.now(), dur = 450;
   const dyaw = Math.atan2(Math.sin(to.yaw - from.yaw), Math.cos(to.yaw - from.yaw));
   nav.ortho = to.ortho; nav.autoOrtho = false;
   cancelAnimationFrame(sceneAnim);
@@ -2378,7 +2410,7 @@ function goScene(id) {
     nav.dist = from.dist + (to.dist - from.dist) * q; nav.yaw = from.yaw + dyaw * q; nav.pitch = from.pitch + (to.pitch - from.pitch) * q;
     persp.fov = from.fov + ((to.fov || from.fov) - from.fov) * q;
     nav.preset = k >= 1 ? to.preset : null; updateCamera();
-    if (k < 1) sceneAnim = requestAnimationFrame(step); else { activeScene = id; scheduleUI(); }
+    if (k < 1) sceneAnim = requestAnimationFrame(step); else done?.();
   };
   step();
 }
@@ -2862,8 +2894,8 @@ canvas.addEventListener('pointermove', e => {
   }
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
   if (drag.kind === 'orbit') { orbit(dx, dy); drag.x = e.clientX; drag.y = e.clientY; }
-  else if (drag.kind === 'pan') { pan(dx, dy); drag.x = e.clientX; drag.y = e.clientY; }
-  else if (drag.kind === 'zoom') { zoom(Math.pow(1.006, dy)); drag.y = e.clientY; }
+  else if (drag.kind === 'pan') { if (!drag.held) { holdView({ clientX: drag.x, clientY: drag.y }, true); drag.held = true; } pan(dx, dy); drag.x = e.clientX; drag.y = e.clientY; }
+  else if (drag.kind === 'zoom') { drag.at ??= { clientX: drag.x, clientY: drag.y }; zoom(Math.pow(1.006, dy), drag.at); drag.y = e.clientY; }
   else if (drag.kind === 'tweak') tweakMove(drag, e);
   else if (drag.kind === 'select') {
     if (Math.hypot(dx, dy) > 4 && drag.hit) { startTweak(drag); tweakMove(drag, e); return; }
@@ -3021,13 +3053,24 @@ function pickRuler(e) {
 }
 
 // wheel: mouse wheel zooms; trackpad two-finger scroll orbits (Shift pans), pinch zooms — like Blender on macOS
+// what kind of wheel it is, is decided once per gesture: in the middle of a two-finger scroll a single event can look like a mouse wheel
+const wheelRun = { t: -1e9, mouse: false };
+function isMouseWheel(e) {
+  if (e.deltaMode === 1) return true;
+  if (e.deltaX !== 0 || !e.deltaY) return false;
+  const whole = Math.round(e.deltaY), off = Math.abs(e.deltaY - whole);
+  return Math.abs(e.wheelDeltaY || 1) % 120 === 0 || (whole !== 0 && off > 0 && off < 1e-3);   // a wheel on macOS reports 4.000244…, a trackpad whole numbers
+}
 canvas.addEventListener('wheel', e => {
   e.preventDefault();
   if (modal || walk) return;
-  const isMouseWheel = e.deltaMode === 1 || (e.wheelDeltaY !== undefined && e.wheelDeltaY !== 0 && Math.abs(e.wheelDeltaY) % 120 === 0 && e.deltaX === 0);
-  if (e.ctrlKey && !isMouseWheel) zoom(Math.pow(1.01, e.deltaY));
-  else if (isMouseWheel || e.ctrlKey || e.metaKey) zoom(Math.pow(1.0015, e.deltaY * (e.deltaMode === 1 ? 30 : 1)));
-  else if (e.shiftKey) pan(-e.deltaX, -e.deltaY);
+  // a pinch arrives as a wheel with ctrlKey, and with a wheelDelta of 120 like a mouse: its deltaY is 100 × ln(scale)
+  if (e.ctrlKey && e.deltaMode === 0 && !(Number.isInteger(e.deltaY) && Math.abs(e.deltaY) >= 100)) return zoom(Math.exp(e.deltaY / 100), e);
+  const now = performance.now(); if (now - wheelRun.t > 200) wheelRun.mouse = isMouseWheel(e); wheelRun.t = now;
+  if (wheelRun.mouse || e.ctrlKey || e.metaKey) {
+    let d = e.deltaY * (e.deltaMode === 1 ? 30 : 1); if (wheelRun.mouse) d = Math.sign(d) * Math.max(Math.abs(d), 60);   // a slow click of the wheel moves too
+    zoom(Math.pow(1.0015, d), e);
+  } else if (e.shiftKey) { holdView(e); pan(-e.deltaX, -e.deltaY); }
   else orbit(-e.deltaX * 0.8, -e.deltaY * 0.8);
 }, { passive: false });
 
@@ -3901,7 +3944,7 @@ function drawGizmo() {
   };
   dragBtn($('navZoom'), (dx, dy) => zoom(Math.pow(1.01, dy)));
   // the hand: click to switch to pan mode (dragging anywhere slides the view), click again to go back to selecting
-  dragBtn($('navPan'), (dx, dy) => pan(dx, dy), () => setTool(tool === 'pan' ? 'select' : 'pan'));
+  dragBtn($('navPan'), (dx, dy) => { holdView(null); pan(dx, dy); }, () => setTool(tool === 'pan' ? 'select' : 'pan'));
   $('navEye').onclick = eyeView;
   $('navWalk').onclick = () => { if (walk) exitWalk(); else enterWalk(); $('navWalk').blur(); viewport.focus({ preventScroll: true }); };
   $('navOrtho').onclick = frameAll;
@@ -3956,7 +3999,7 @@ function exportCSV() {
   const csv = '﻿' + rows.map(r => r.map(x => `"${String(x).replace(/"/g, '""')}"`).join(',')).join('\r\n');
   download(`layout-${stamp()}.csv`, new Blob([csv], { type: 'text/csv' }));
 }
-function saveScreenshot() { render(true); renderer.domElement.toBlob(b => download(`view-${stamp()}.png`, b)); }
+function saveScreenshot() { if (pace.coarse) setCoarse(false); render(true); renderer.domElement.toBlob(b => download(`view-${stamp()}.png`, b)); }
 
 // =====================================================================
 // Dialogs, toast
@@ -4229,15 +4272,44 @@ noteLayer.addEventListener('wheel', e => { e.preventDefault(); canvas.dispatchEv
 // =====================================================================
 // Render loop
 // =====================================================================
+// While the view moves and the frames come too slowly, draw fewer pixels; as soon as it rests, draw sharp again
+const pace = { last: 0, slow: 0, coarse: false };
+function setCoarse(on) {
+  pace.coarse = on; const r = Math.min(devicePixelRatio, 2) * (on ? 0.6 : 1);
+  renderer.setPixelRatio(r); composer.setPixelRatio(r); outlineSel.setSize(viewSize.w, viewSize.h); outlineAct.setSize(viewSize.w, viewSize.h);
+}
+function keepPace() {
+  const now = performance.now(), gap = now - pace.last; pace.last = now;
+  if (now - movedAt > 180) { pace.slow = 0; if (pace.coarse) { setCoarse(false); needsRender = true; } return; }
+  if (pace.coarse) return;
+  pace.slow = gap > 20 && gap < 200 ? pace.slow + 1 : Math.max(0, pace.slow - 0.25);
+  if (pace.slow >= 3) setCoarse(true);
+}
+// What the section cuts away completely (ducts, lights, the ceiling) is most of the model: leave it out of the drawing.
+// Only while drawing, so that rays and everything else still find it.
+const cutAway = [];
+function hideCutAway() {
+  const n = clipPlane.normal.z, c = clipPlane.constant; if (Math.abs(n) !== 1) return;
+  spaceRoot.updateMatrixWorld();
+  for (const m of spaceMeshes) {
+    if (!m.visible) continue;
+    if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+    const { min: a, max: b } = m.geometry.boundingBox, e = m.matrixWorld.elements;
+    const z = (e[2] * (a.x + b.x) + e[6] * (a.y + b.y) + e[10] * (a.z + b.z)) / 2 + e[14];
+    const r = (Math.abs(e[2]) * (b.x - a.x) + Math.abs(e[6]) * (b.y - a.y) + Math.abs(e[10]) * (b.z - a.z)) / 2;
+    if (n * z + r + c < -1e-3) { m.visible = false; cutAway.push(m); }
+  }
+}
 const tmpV = new V3();
 function render(force) {
+  keepPace();
   if (!needsRender && !force) return;
   needsRender = false;
   // keep ruler dots a constant on-screen size
   const px = p => (nav.ortho ? (ortho.top - ortho.bottom) : 2 * camera.position.distanceTo(p) * Math.tan(persp.fov * DEG / 2)) / viewport.clientHeight;
   for (const g of [...rulerObjs.values(), tempRuler].filter(Boolean)) for (const d of [g.userData.da, g.userData.db]) d.scale.setScalar(px(d.getWorldPosition(tmpV)) * 3.5);
   sky.position.copy(camera.position);
-  posePeople(); composer.render(); cullFacLabels(); labelRenderer.render(scene, camera); updateCursorEl(); placePeerCursors(); placeNotes(); drawGizmo();
+  posePeople(); hideCutAway(); composer.render(); for (const m of cutAway) m.visible = true; cutAway.length = 0; cullFacLabels(); labelRenderer.render(scene, camera); updateCursorEl(); placePeerCursors(); placeNotes(); drawGizmo();
 }
 renderer.setAnimationLoop(() => render());
 
